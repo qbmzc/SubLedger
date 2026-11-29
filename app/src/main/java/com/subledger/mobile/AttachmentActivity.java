@@ -37,7 +37,7 @@ public final class AttachmentActivity extends LedgerActivity {
         gap(root, 12);
         LinearLayout actions = row();
         if (!moveTargets(ledger, attachment).isEmpty()) {
-            actions.addView(action("移到其他账期…", colors.card, colors.green,
+            actions.addView(action("移到其他账期…", colors.card, colors.accent,
                     () -> moveAttachment(attachment, this::render)), new LinearLayout.LayoutParams(0, dp(48), 1f));
         }
         LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(0, dp(48), 1f);

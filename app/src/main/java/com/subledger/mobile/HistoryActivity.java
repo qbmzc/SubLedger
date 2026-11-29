@@ -65,11 +65,11 @@ public final class HistoryActivity extends LedgerActivity {
         if (filterName != null) {
             LinearLayout filterRow = row();
             filterRow.setGravity(Gravity.CENTER_VERTICAL);
-            filterRow.setBackground(shape(colors.lime, 18));
+            filterRow.setBackground(shape(colors.tint, 18));
             filterRow.setPadding(dp(16), dp(6), dp(6), dp(6));
             filterRow.addView(label("只看：" + filterName, 14, colors.ink, true),
                     new LinearLayout.LayoutParams(0, -2, 1f));
-            TextView all = action("查看全部", colors.card, colors.green, () -> {
+            TextView all = action("查看全部", colors.card, colors.accent, () -> {
                 subscriptionFilter = null;
                 walletFilter = null;
                 render();
@@ -136,7 +136,7 @@ public final class HistoryActivity extends LedgerActivity {
         }
         if (count < visible.size()) {
             gap(root, 12);
-            root.addView(action("显示更多", colors.line, colors.green, () -> {
+            root.addView(action("显示更多", colors.line, colors.accent, () -> {
                 shown += PAGE;
                 render();
             }), new LinearLayout.LayoutParams(-1, dp(46)));
@@ -149,7 +149,7 @@ public final class HistoryActivity extends LedgerActivity {
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(heading(label(title, 17, colors.ink, true)), new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView export = action("导出", colors.card, colors.green, () -> exportMonth(month));
+        TextView export = action("导出", colors.card, colors.accent, () -> exportMonth(month));
         export.setBackground(ripple(colors.card, 20));
         export.setContentDescription("导出 " + month.getYear() + " 年 " + month.getMonthValue() + " 月账单与发票");
         header.addView(export, new LinearLayout.LayoutParams(dp(68), dp(38)));
@@ -205,7 +205,7 @@ public final class HistoryActivity extends LedgerActivity {
         top.addView(label(day + "  " + payment.title, 15, colors.ink, true), new LinearLayout.LayoutParams(0, -2, 1f));
         BigDecimal mine = payment.mine(rates);
         top.addView(amount(mine == null ? money(payment.costCurrency, payment.cost) : money(rates.base, mine),
-                15, colors.green));
+                15, colors.accent));
         item.addView(top);
         List<String> parts = new ArrayList<>();
         parts.add("账单 " + money(payment.currency, payment.amount));
@@ -256,7 +256,7 @@ public final class HistoryActivity extends LedgerActivity {
         addRow(facts, factRow("实际成本", cost, colors.ink));
         BigDecimal mine = payment.mine(rates);
         if (mine != null) {
-            addRow(facts, factRow("计入支出", money(rates.base, mine), colors.green));
+            addRow(facts, factRow("计入支出", money(rates.base, mine), colors.accent));
         }
         if (payment.walletId != null) {
             Wallet wallet = ledger.wallet(payment.walletId);

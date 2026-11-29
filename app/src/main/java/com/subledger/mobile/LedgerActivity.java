@@ -62,12 +62,14 @@ import java.util.function.Supplier;
 abstract class LedgerActivity extends Activity {
     /**
      * Colours for one appearance. Roles, not hues: {@code hero} is the strong surface behind
-     * {@code onHero} text, {@code heroText} secondary text on it, {@code green} the accent for text
-     * and marks, {@code lime} a soft accent background, {@code raised} a surface lifted above
-     * {@code line} (the selected segment), {@code scrim} the dimming behind sheets.
+     * {@code onHero} text, {@code heroText} secondary text on it, {@code accent} the accent for text
+     * and marks, {@code tint} a soft accent background, {@code amber} warnings and destructive
+     * actions, {@code warn} a soft warning background (derived from {@code amber}), {@code raised}
+     * a surface lifted above {@code line} (the selected segment), {@code scrim} the dimming behind
+     * sheets.
      */
     static final class Palette {
-        final int paper, card, line, ink, muted, green, lime, amber, hero, heroText, raised;
+        final int paper, card, line, ink, muted, accent, tint, amber, warn, hero, heroText, raised;
         final int onHero = 0xFFFFFFFF;
         final int ripple, scrim;
         final boolean dark;
@@ -75,7 +77,7 @@ abstract class LedgerActivity extends Activity {
         final boolean dynamic;
 
         private Palette(boolean dark, boolean dynamic, int paper, int card, int line, int ink, int muted,
-                        int green, int lime, int amber, int hero, int heroText, int raised) {
+                        int accent, int tint, int amber, int hero, int heroText, int raised) {
             this.dark = dark;
             this.dynamic = dynamic;
             this.paper = paper;
@@ -83,23 +85,30 @@ abstract class LedgerActivity extends Activity {
             this.line = line;
             this.ink = ink;
             this.muted = muted;
-            this.green = green;
-            this.lime = lime;
+            this.accent = accent;
+            this.tint = tint;
             this.amber = amber;
             this.hero = hero;
             this.heroText = heroText;
             this.raised = raised;
+            warn = mix(card, amber, dark ? 0.16f : 0.10f);
             ripple = (ink & 0x00FFFFFF) | 0x1F000000;
             scrim = dark ? 0x99000000 : 0x52000000;
         }
 
-        /** The app's own green, used before Android 12 or when wallpaper colours are turned off. */
-        static final Palette LIGHT = new Palette(false, false, 0xFFF3F4EC, 0xFFFFFFFA, 0xFFE2E8DA,
-                0xFF202D25, 0xFF4E6054, 0xFF254436, 0xFFE7EFBB, 0xFF844B1D, 0xFF254436, 0xFFE7EFBB,
+        private static final int AMBER_LIGHT = 0xFFB4471A, AMBER_DARK = 0xFFF0A066;
+
+        /**
+         * The app's own colours (cool slate neutrals, a slate hero and a blue accent), used before
+         * Android 12 or when wallpaper colours are turned off. Every text role keeps ≥ 4.5:1 on
+         * the surfaces it is drawn on.
+         */
+        static final Palette LIGHT = new Palette(false, false, 0xFFF5F6F8, 0xFFFFFFFF, 0xFFE3E6EC,
+                0xFF161A22, 0xFF5C6472, 0xFF3355D1, 0xFFE9EEFC, AMBER_LIGHT, 0xFF1D2330, 0xFFB3BCCC,
                 0xFFFFFFFF);
-        static final Palette DARK = new Palette(true, false, 0xFF101512, 0xFF1B211D, 0xFF2C352F,
-                0xFFE3EAE4, 0xFFA2B2A7, 0xFF9DD3B0, 0xFF34402A, 0xFFE0A46E, 0xFF24483A, 0xFFD9E6B0,
-                0xFF3B463F);
+        static final Palette DARK = new Palette(true, false, 0xFF0D0F13, 0xFF181B21, 0xFF2A2E37,
+                0xFFE8EAEF, 0xFF9AA2B0, 0xFF93A8FF, 0xFF222A42, AMBER_DARK, 0xFF2D3A6E, 0xFFC3CDF2,
+                0xFF363B46);
 
         private static final String PREFS = "appearance";
         private static final String DYNAMIC = "dynamic";
@@ -141,7 +150,7 @@ abstract class LedgerActivity extends Activity {
                         c.getColor(android.R.color.system_neutral2_200),
                         c.getColor(android.R.color.system_accent1_200),
                         c.getColor(android.R.color.system_accent2_700),
-                        0xFFE0A46E,
+                        AMBER_DARK,
                         c.getColor(android.R.color.system_accent1_700),
                         c.getColor(android.R.color.system_accent1_100),
                         c.getColor(android.R.color.system_neutral2_700));
@@ -154,7 +163,7 @@ abstract class LedgerActivity extends Activity {
                     c.getColor(android.R.color.system_neutral2_700),
                     c.getColor(android.R.color.system_accent1_600),
                     c.getColor(android.R.color.system_accent2_100),
-                    0xFF844B1D,
+                    AMBER_LIGHT,
                     c.getColor(android.R.color.system_accent1_600),
                     c.getColor(android.R.color.system_accent1_100),
                     c.getColor(android.R.color.system_neutral1_0));
@@ -385,9 +394,9 @@ abstract class LedgerActivity extends Activity {
                 tiles.addView(tile(attachment), tileParams());
             }
             if (list.size() < Ledger.MAX_ATTACHMENTS_PER_OWNER) {
-                TextView add = action("添加", colors.line, colors.green, () -> pickAttachments(ownerId, this));
+                TextView add = action("添加", colors.line, colors.accent, () -> pickAttachments(ownerId, this));
                 add.setCompoundDrawablesRelativeWithIntrinsicBounds(null,
-                        new Glyph(Glyph.PLUS, colors.green, dp(22)), null, null);
+                        new Glyph(Glyph.PLUS, colors.accent, dp(22)), null, null);
                 add.setTextSize(12);
                 add.setContentDescription("添加截图或发票");
                 tiles.addView(add, tileParams());
@@ -412,9 +421,9 @@ abstract class LedgerActivity extends Activity {
                 image.setClipToOutline(true);
                 tile = image;
             } else {
-                TextView text = pill(attachment.isPdf() ? "PDF" : "无法预览", colors.lime, colors.green);
+                TextView text = pill(attachment.isPdf() ? "PDF" : "无法预览", colors.tint, colors.accent);
                 text.setTextSize(12);
-                text.setBackground(ripple(colors.lime, 16));
+                text.setBackground(ripple(colors.tint, 16));
                 tile = text;
             }
             tile.setContentDescription(attachment.name);
@@ -918,7 +927,7 @@ abstract class LedgerActivity extends Activity {
         /** Pill-shaped bar button, e.g. 统计 or ＋ 新建. */
         TextView action(String label, boolean strong, Runnable work) {
             TextView button = LedgerActivity.this.action(label, strong ? colors.hero : colors.card,
-                    strong ? colors.onHero : colors.green, work);
+                    strong ? colors.onHero : colors.accent, work);
             button.setBackground(ripple(strong ? colors.hero : colors.card, 22));
             button.setPadding(dp(16), 0, dp(16), 0);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(40));
@@ -1105,7 +1114,7 @@ abstract class LedgerActivity extends Activity {
         int inset = dp(4);
         StateListDrawable track = new StateListDrawable();
         track.addState(new int[]{android.R.attr.state_checked},
-                new Squircle(colors.green, dp(16)).padding(inset, 0, inset, 0));
+                new Squircle(colors.accent, dp(16)).padding(inset, 0, inset, 0));
         track.addState(new int[0], new Squircle(colors.line, dp(16)).stroke(colors.muted, dp(2))
                 .padding(inset, 0, inset, 0));
         track.setEnterFadeDuration(150);
@@ -1158,7 +1167,7 @@ abstract class LedgerActivity extends Activity {
         field.setHintTextColor(colors.muted);
         StateListDrawable background = new StateListDrawable();
         background.addState(new int[]{android.R.attr.state_focused},
-                new Squircle(colors.card, dp(14)).stroke(colors.green, dp(2)));
+                new Squircle(colors.card, dp(14)).stroke(colors.accent, dp(2)));
         background.addState(new int[0], new Squircle(colors.card, dp(14)));
         background.setEnterFadeDuration(120);
         background.setExitFadeDuration(120);

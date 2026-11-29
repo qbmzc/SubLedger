@@ -284,7 +284,7 @@ final class Sheet {
     }
 
     private TextView textButton(String label, boolean strong, View.OnClickListener click) {
-        TextView button = activity.label(label, 16, colors.green, strong);
+        TextView button = activity.label(label, 16, colors.accent, strong);
         button.setGravity(Gravity.CENTER);
         button.setMinHeight(activity.dp(44));
         button.setPadding(activity.dp(12), 0, activity.dp(12), 0);

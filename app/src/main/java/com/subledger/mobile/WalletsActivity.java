@@ -68,7 +68,7 @@ public final class WalletsActivity extends LedgerActivity {
                 13, colors.muted, false));
         gap(card, 6);
         String status;
-        int statusColor = colors.green;
+        int statusColor = colors.accent;
         if (cover.linked == 0) {
             status = "还没有订阅从这个账户扣款";
             statusColor = colors.muted;
@@ -83,7 +83,7 @@ public final class WalletsActivity extends LedgerActivity {
             status = "可支付 " + cover.payable + " 次，用到 " + cover.paidUntil;
         }
         TextView statusPill = label(status, 13, statusColor, true);
-        statusPill.setBackground(shape(cover.insufficient() ? colors.lime : colors.paper, 12));
+        statusPill.setBackground(shape(cover.insufficient() ? colors.warn : colors.paper, 12));
         statusPill.setPadding(dp(12), dp(8), dp(12), dp(8));
         gap(card, 4);
         card.addView(statusPill, new LinearLayout.LayoutParams(-1, -2));
@@ -122,7 +122,7 @@ public final class WalletsActivity extends LedgerActivity {
                 card.addView(topUpRow(topUps.get(i)), new LinearLayout.LayoutParams(-1, -2));
             }
             if (topUps.size() > 3) {
-                card.addView(action("全部 " + topUps.size() + " 次充值", colors.card, colors.green,
+                card.addView(action("全部 " + topUps.size() + " 次充值", colors.card, colors.accent,
                         () -> allTopUps(wallet)), new LinearLayout.LayoutParams(-2, dp(40)));
             }
         }
@@ -136,11 +136,11 @@ public final class WalletsActivity extends LedgerActivity {
                 new LinearLayout.LayoutParams(0, dp(46), 1f));
         LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(0, dp(46), 1f);
         editParams.setMarginStart(dp(8));
-        buttons.addView(action("编辑", colors.line, colors.green, () -> editWallet(wallet)), editParams);
+        buttons.addView(action("编辑", colors.line, colors.accent, () -> editWallet(wallet)), editParams);
         if (!deductions.isEmpty()) {
             LinearLayout.LayoutParams historyParams = new LinearLayout.LayoutParams(0, dp(46), 1f);
             historyParams.setMarginStart(dp(8));
-            buttons.addView(action("扣款记录", colors.line, colors.green, () -> startActivity(
+            buttons.addView(action("扣款记录", colors.line, colors.accent, () -> startActivity(
                     new Intent(this, HistoryActivity.class).putExtra(HistoryActivity.WALLET, wallet.id))),
                     historyParams);
         }

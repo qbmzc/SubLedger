@@ -122,7 +122,7 @@ public final class StatsActivity extends LedgerActivity {
     }
 
     private void renderMissingRates() {
-        LinearLayout notice = panel(colors.lime, 24);
+        LinearLayout notice = panel(colors.warn, 24);
         int skipped = stats.active - stats.counted;
         notice.addView(label("缺少 " + String.join("、", stats.missing) + " 汇率", 16, colors.ink, true));
         gap(notice, 4);
@@ -133,7 +133,7 @@ public final class StatsActivity extends LedgerActivity {
                 new LinearLayout.LayoutParams(0, dp(48), 1f));
         LinearLayout.LayoutParams manualParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
         manualParams.setMarginStart(dp(8));
-        buttons.addView(action("手动填写", colors.card, colors.green, () -> editRate(stats.missing.first())),
+        buttons.addView(action("手动填写", colors.card, colors.accent, () -> editRate(stats.missing.first())),
                 manualParams);
         notice.addView(buttons);
         left.addView(notice);
@@ -251,7 +251,7 @@ public final class StatsActivity extends LedgerActivity {
             text.addView(label(charge.entry.title, 15, colors.ink, true));
             text.addView(label(detail.toString(), 12, colors.muted, false));
             line.addView(text, new LinearLayout.LayoutParams(0, -2, 1f));
-            TextView value = amount(money(stats.base, charge.amount), 15, colors.green);
+            TextView value = amount(money(stats.base, charge.amount), 15, colors.accent);
             LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(-2, -2);
             valueParams.setMarginStart(dp(8));
             line.addView(value, valueParams);
@@ -276,7 +276,7 @@ public final class StatsActivity extends LedgerActivity {
         }
         if (shown < shares.size()) {
             gap(card, 12);
-            card.addView(action("展开全部 " + shares.size() + " 项", colors.line, colors.green, expand),
+            card.addView(action("展开全部 " + shares.size() + " 项", colors.line, colors.accent, expand),
                     new LinearLayout.LayoutParams(-1, dp(44)));
         }
         parent.addView(card);
@@ -301,7 +301,7 @@ public final class StatsActivity extends LedgerActivity {
         float fraction = max.signum() == 0 ? 0f
                 : share.monthly.divide(max, MathContext.DECIMAL32).floatValue();
         View bar = new View(this);
-        bar.setBackground(shape(colors.green, 4));
+        bar.setBackground(shape(colors.accent, 4));
         track.addView(bar, new LinearLayout.LayoutParams(0, -1, Math.max(fraction, 0.01f)));
         track.addView(new View(this), new LinearLayout.LayoutParams(0, -1, Math.max(1f - fraction, 0f)));
         item.addView(track, new LinearLayout.LayoutParams(-1, dp(8)));
@@ -345,7 +345,7 @@ public final class StatsActivity extends LedgerActivity {
         LinearLayout baseRow = row();
         baseRow.setGravity(Gravity.CENTER_VERTICAL);
         baseRow.addView(label("本位币 " + rates.base, 16, colors.ink, true), new LinearLayout.LayoutParams(0, -2, 1f));
-        baseRow.addView(action("更换", colors.line, colors.green, this::changeBase),
+        baseRow.addView(action("更换", colors.line, colors.accent, this::changeBase),
                 new LinearLayout.LayoutParams(dp(66), dp(44)));
         card.addView(baseRow);
         gap(card, 4);
@@ -385,7 +385,7 @@ public final class StatsActivity extends LedgerActivity {
         TextView source = label("", 12, colors.muted, false);
         source.setAutoLinkMask(Linkify.WEB_URLS);
         source.setText("Rates By Exchange Rate API · " + RateStore.SOURCE_URL);
-        source.setLinkTextColor(colors.green);
+        source.setLinkTextColor(colors.accent);
         source.setMovementMethod(LinkMovementMethod.getInstance());
         card.addView(source);
         left.addView(card);
@@ -403,7 +403,7 @@ public final class StatsActivity extends LedgerActivity {
         String text = rate == null ? code + " 缺少汇率" : "1 " + code + " = " + plain(rate) + " " + rates.base;
         line.addView(label(text, 15, colors.ink, true), new LinearLayout.LayoutParams(0, -2, 1f));
         String tag = rate == null ? "填写" : rates.isManual(code) ? "手动" : "在线";
-        TextView badge = pill(tag, rate == null ? colors.lime : colors.line, colors.green);
+        TextView badge = pill(tag, rate == null ? colors.tint : colors.line, colors.accent);
         badge.setTextSize(12);
         badge.setPadding(dp(10), dp(4), dp(10), dp(4));
         line.addView(badge);
@@ -529,7 +529,7 @@ public final class StatsActivity extends LedgerActivity {
             this.listener = listener;
             density = context.getResources().getDisplayMetrics().density;
             float scaled = context.getResources().getDisplayMetrics().scaledDensity;
-            barPaint.setColor(colors.green);
+            barPaint.setColor(colors.accent);
             axisPaint.setColor(colors.line);
             axisPaint.setStrokeWidth(density);
             labelPaint.setColor(colors.muted);

@@ -316,7 +316,7 @@ public final class MainActivity extends LedgerActivity {
             LinearLayout line = row();
             line.addView(label(wallet.name, 15, colors.ink, false), new LinearLayout.LayoutParams(0, -2, 1f));
             line.addView(amount(money(wallet.currency, wallet.balance), 15,
-                    wallet.balance.signum() < 0 || cover.insufficient() ? colors.amber : colors.green));
+                    wallet.balance.signum() < 0 || cover.insufficient() ? colors.amber : colors.accent));
             card.addView(line);
             String status = null;
             if (cover.insufficient()) {
@@ -329,7 +329,7 @@ public final class MainActivity extends LedgerActivity {
                 card.addView(label(status, 12, cover.insufficient() ? colors.amber : colors.muted, cover.insufficient()));
             }
         }
-        tappable(card, warning ? colors.lime : colors.card, 24, () -> open(WalletsActivity.class));
+        tappable(card, warning ? colors.warn : colors.card, 24, () -> open(WalletsActivity.class));
         return card;
     }
 
@@ -425,7 +425,7 @@ public final class MainActivity extends LedgerActivity {
                 gap(empty, 5);
                 empty.addView(label("记录下一次续费日期、扣款金额和付款渠道。", 14, colors.muted, false));
                 gap(empty, 12);
-                empty.addView(action("使用 Claude 模板", colors.lime, colors.green, () -> editor(null, true)),
+                empty.addView(action("使用 Claude 模板", colors.tint, colors.accent, () -> editor(null, true)),
                         new LinearLayout.LayoutParams(-1, dp(48)));
             } else {
                 String message = !needle.isEmpty() ? "没有匹配的订阅"
@@ -460,7 +460,7 @@ public final class MainActivity extends LedgerActivity {
         LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(0, -2, 1f);
         nameParams.setMarginEnd(dp(10));
         top.addView(name, nameParams);
-        TextView price = amount(money(entry.currency, entry.amount), 16, colors.green);
+        TextView price = amount(money(entry.currency, entry.amount), 16, colors.accent);
         price.setGravity(Gravity.END);
         top.addView(price);
         content.addView(top);
@@ -500,7 +500,7 @@ public final class MainActivity extends LedgerActivity {
                 line += "  ·  余额不足";
             }
             boolean urgent = days <= 7 || walletShort(entry);
-            TextView when = label(line, 13, urgent ? colors.amber : colors.green, true);
+            TextView when = label(line, 13, urgent ? colors.amber : colors.accent, true);
             content.addView(when);
         }
         return card;
@@ -552,8 +552,8 @@ public final class MainActivity extends LedgerActivity {
             gap(body, 16);
             LocalDate next = entry.nextDate(today);
             long days = ChronoUnit.DAYS.between(today, next);
-            LinearLayout when = panel(colors.lime, 22);
-            when.addView(label(entry.trial ? "试用至" : "下次续费", 13, colors.green, true));
+            LinearLayout when = panel(colors.tint, 22);
+            when.addView(label(entry.trial ? "试用至" : "下次续费", 13, colors.accent, true));
             gap(when, 2);
             when.addView(amount(next.toString(), 24, colors.ink));
             String relative = days < 0 ? "已过期" : days == 0 ? "就是今天" : days + " 天后";
@@ -574,7 +574,7 @@ public final class MainActivity extends LedgerActivity {
         if (buttons.getChildCount() > 0) {
             historyParams.setMarginStart(dp(10));
         }
-        buttons.addView(action("扣款记录", colors.card, colors.green, () -> {
+        buttons.addView(action("扣款记录", colors.card, colors.accent, () -> {
             sheet.dismiss();
             openHistory(entry);
         }), historyParams);
@@ -655,12 +655,12 @@ public final class MainActivity extends LedgerActivity {
         LocalDate due = entry.lastDue(now);
         boolean missing = due != null && (history.isEmpty() || history.get(0).date.isBefore(due));
         if (missing) {
-            LinearLayout box = panel(colors.lime, 22);
+            LinearLayout box = panel(colors.tint, 22);
             box.addView(label(due + " 这一期还没有扣款记录", 15, colors.ink, true));
             gap(box, 2);
             box.addView(label("补记后即可上传这一期的发票。补记不会改动余额账户。", 12, colors.muted, false));
             gap(box, 10);
-            box.addView(action("补记 " + money(entry.currency, entry.amount), colors.card, colors.green,
+            box.addView(action("补记 " + money(entry.currency, entry.amount), colors.card, colors.accent,
                     () -> backfillPeriod(entry.id, due, periods)), new LinearLayout.LayoutParams(-1, dp(46)));
             periods.addView(box);
             gap(periods, 10);
@@ -670,7 +670,7 @@ public final class MainActivity extends LedgerActivity {
             LinearLayout card = panel(colors.card, 22);
             LinearLayout heading = row();
             heading.addView(label(payment.date.toString(), 15, colors.ink, true), new LinearLayout.LayoutParams(0, -2, 1f));
-            heading.addView(amount(money(payment.currency, payment.amount), 15, colors.green));
+            heading.addView(amount(money(payment.currency, payment.amount), 15, colors.accent));
             card.addView(heading);
             if (!payment.auto) {
                 card.addView(label("手动记录", 12, colors.muted, false));
@@ -681,7 +681,7 @@ public final class MainActivity extends LedgerActivity {
             gap(periods, 10);
         }
         if (history.size() > PERIODS_SHOWN) {
-            periods.addView(action("查看全部 " + history.size() + " 期", colors.line, colors.green,
+            periods.addView(action("查看全部 " + history.size() + " 期", colors.line, colors.accent,
                     () -> openHistory(entry)), new LinearLayout.LayoutParams(-1, dp(46)));
         } else if (history.isEmpty() && !missing) {
             periods.addView(label("还没有扣款记录。续费后会出现在这里，届时可上传那一期的发票。",
@@ -856,7 +856,7 @@ public final class MainActivity extends LedgerActivity {
         boolean filled = entry != null && (!entry.category.isEmpty() || !entry.payment.isEmpty()
                 || entry.walletId != null || entry.hasCost() || entry.splitWays > 1 || !entry.note.isEmpty());
         gap(fields, 16);
-        TextView disclosure = label("", 15, colors.green, true);
+        TextView disclosure = label("", 15, colors.accent, true);
         disclosure.setGravity(Gravity.CENTER_VERTICAL);
         disclosure.setMinHeight(dp(52));
         disclosure.setPadding(dp(16), 0, dp(16), 0);
@@ -1080,7 +1080,7 @@ public final class MainActivity extends LedgerActivity {
         update[0] = () -> {
             preview.setImageDrawable(icon.drawable(title, 84));
             pictureRow.removeAllViews();
-            pictureRow.addView(action(icon.image == null ? "从相册选图" : "换一张图片", colors.card, colors.green,
+            pictureRow.addView(action(icon.image == null ? "从相册选图" : "换一张图片", colors.card, colors.accent,
                     () -> pickIcon(icon, update[0])), new LinearLayout.LayoutParams(0, dp(48), 1f));
             if (icon.image != null) {
                 LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
@@ -1156,7 +1156,7 @@ public final class MainActivity extends LedgerActivity {
             Integer color = i < 0 ? null : Integer.valueOf(Icons.SWATCHES[i]);
             boolean selected = color == null ? icon.color == null : color.equals(icon.color);
             Squircle dot = new Squircle(color == null ? colors.card : 0xFF000000 | color, dp(12))
-                    .stroke(selected ? colors.green : colors.line, selected ? dp(3) : dp(1));
+                    .stroke(selected ? colors.accent : colors.line, selected ? dp(3) : dp(1));
             TextView swatch = new TextView(this);
             swatch.setBackground(dot);
             swatch.setGravity(Gravity.CENTER);
@@ -1277,7 +1277,7 @@ public final class MainActivity extends LedgerActivity {
                 .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
         if (Palette.dynamicAvailable()) {
             boolean dynamic = Palette.dynamicEnabled(this);
-            items.add(dynamic ? "配色：跟随壁纸（点按改用应用绿色）" : "配色：应用绿色（点按改为跟随壁纸）");
+            items.add(dynamic ? "配色：跟随壁纸（点按改用应用自带配色）" : "配色：应用自带（点按改为跟随壁纸）");
             handlers.add(() -> {
                 Palette.setDynamic(this, !dynamic);
                 RenewalReminder.refresh(this);
@@ -1384,7 +1384,7 @@ public final class MainActivity extends LedgerActivity {
         if (!notes.isEmpty()) {
             gap(body, 16);
             LinearLayout card = panel(colors.card, 22);
-            card.addView(label("更新内容", 13, colors.green, true));
+            card.addView(label("更新内容", 13, colors.accent, true));
             gap(card, 6);
             TextView text = label(notes, 15, colors.ink, false);
             text.setLineSpacing(dp(4), 1f);
@@ -1401,7 +1401,7 @@ public final class MainActivity extends LedgerActivity {
         install.setOnClickListener(view -> downloadUpdate(release, sheet, install, bar));
         body.addView(install, new LinearLayout.LayoutParams(-1, dp(52)));
         gap(body, 10);
-        body.addView(action("跳过这个版本", colors.card, colors.green, () -> {
+        body.addView(action("跳过这个版本", colors.card, colors.accent, () -> {
             Updater.skip(this, release.tag);
             sheet.dismiss();
         }), new LinearLayout.LayoutParams(-1, dp(52)));
@@ -1473,7 +1473,7 @@ public final class MainActivity extends LedgerActivity {
         bar.setIndeterminate(false);
         bar.setMax(1000);
         LayerDrawable track = new LayerDrawable(new Drawable[]{shape(colors.line, 3),
-                new ClipDrawable(shape(colors.green, 3), Gravity.START, ClipDrawable.HORIZONTAL)});
+                new ClipDrawable(shape(colors.accent, 3), Gravity.START, ClipDrawable.HORIZONTAL)});
         track.setId(0, android.R.id.background);
         track.setId(1, android.R.id.progress);
         bar.setProgressDrawable(track);
