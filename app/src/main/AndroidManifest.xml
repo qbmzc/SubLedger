@@ -2,6 +2,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Renewal reminders on time: granted by default on 12, USE_EXACT_ALARM from 13 on. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- Settings → 续费提醒 asks to be left out of battery optimisation so reminders arrive. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- App updates: Updater streams the release APK into a PackageInstaller session. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application android:label="订阅账本" android:icon="@mipmap/ic_launcher"
@@ -21,6 +27,8 @@
         <activity android:name=".HistoryActivity" android:exported="false"
             android:parentActivityName=".MainActivity" />
         <activity android:name=".AttachmentActivity" android:exported="false" />
+        <activity android:name=".SettingsActivity" android:exported="false"
+            android:parentActivityName=".MainActivity" />
         <receiver android:name=".LedgerWidget" android:exported="false"
             android:label="@string/widget_label">
             <intent-filter>

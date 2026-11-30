@@ -14,6 +14,7 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -24,6 +25,7 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -43,6 +45,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.Switch;
@@ -56,6 +59,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Currency;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Supplier;
 
 /** Shared palette, view helpers, page scaffold and exchange-rate refresh for the app's screens. */
@@ -250,8 +254,20 @@ abstract class LedgerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (Palette.dynamicAvailable() && colors.dynamic != Palette.dynamicEnabled(this)) {
+            // Wallpaper colours were switched on the settings screen.
+            recreate();
+            return;
+        }
         // Attachments may have been deleted or moved in the viewer.
         refreshStrips();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // Leaving a screen (or the app) is when edits are done; back up if anything changed.
+        AutoBackup.runIfChanged(this);
     }
 
     /** Rebuilds every attachment strip still on screen, e.g. after a file moved between records. */
@@ -260,6 +276,10 @@ abstract class LedgerActivity extends Activity {
         for (AttachmentStrip strip : new ArrayList<>(strips)) {
             strip.rebuild();
         }
+    }
+
+    void open(Class<?> screen) {
+        startActivity(new Intent(this, screen));
     }
 
     /** Called on the UI thread after a change saved in the background, e.g. added attachments. */
@@ -736,6 +756,198 @@ abstract class LedgerActivity extends Activity {
         line.addView(text, params);
         return line;
     }
+
+    // --- Updates ----------------------------------------------------------------------------
+
+    /** A release found while a sheet or dialog had focus; shown once the screen is in front again. */
+    private Updater.Release pendingUpdate;
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && pendingUpdate != null) {
+            Updater.Release release = pendingUpdate;
+            pendingUpdate = null;
+            showUpdate(release);
+        }
+    }
+
+    /** Looks for a newer release: at most daily and quietly from onResume, or on demand. */
+    void checkForUpdate(boolean manual) {
+        if (!manual && !Updater.due(this)) {
+            return;
+        }
+        if (manual) {
+            toast("正在检查更新…");
+        }
+        if (!Updater.begin()) {
+            return;
+        }
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            Updater.Release release = null;
+            String error = null;
+            try {
+                release = Updater.latest();
+                Updater.markChecked(app);
+            } catch (IOException ex) {
+                error = networkError(ex);
+            } finally {
+                Updater.done();
+            }
+            Updater.Release found = release;
+            String failure = error;
+            runOnUiThread(() -> updateChecked(found, failure, manual));
+        }).start();
+    }
+
+    private void updateChecked(Updater.Release release, String error, boolean manual) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (error != null) {
+            if (manual) {
+                toast("检查更新失败：" + error);
+            }
+            return;
+        }
+        String current = Updater.installedVersion(this);
+        if (release == null || !Updater.newer(release.version, current)) {
+            if (manual) {
+                toast("已是最新版本 " + current);
+            }
+            return;
+        }
+        if (!manual && release.tag.equals(Updater.skipped(this))) {
+            return;
+        }
+        // Wait for open sheets and dialogs to close rather than stacking on top of them.
+        if (hasWindowFocus()) {
+            showUpdate(release);
+        } else {
+            pendingUpdate = release;
+        }
+    }
+
+    private void showUpdate(Updater.Release release) {
+        Sheet sheet = sheet("软件更新").detents(0.6f, 1f);
+        LinearLayout body = sheet.body;
+        body.addView(heading(label("订阅账本 " + release.version, 24, colors.ink, true)));
+        gap(body, 4);
+        body.addView(label("当前版本 " + Updater.installedVersion(this)
+                + (release.size > 0 ? " · 大小 " + fileSize(release.size) : ""), 14, colors.muted, false));
+        String notes = Updater.plainNotes(release.notes);
+        if (!notes.isEmpty()) {
+            gap(body, 16);
+            LinearLayout card = panel(colors.card, 22);
+            card.addView(label("更新内容", 13, colors.accent, true));
+            gap(card, 6);
+            TextView text = label(notes, 15, colors.ink, false);
+            text.setLineSpacing(dp(4), 1f);
+            card.addView(text);
+            body.addView(card);
+        }
+        gap(body, 18);
+        ProgressBar bar = progressBar();
+        bar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(6));
+        barParams.bottomMargin = dp(14);
+        body.addView(bar, barParams);
+        TextView install = action("下载并安装", colors.hero, colors.onHero, null);
+        install.setOnClickListener(view -> downloadUpdate(release, sheet, install, bar));
+        body.addView(install, new LinearLayout.LayoutParams(-1, dp(52)));
+        gap(body, 10);
+        body.addView(action("跳过这个版本", colors.card, colors.accent, () -> {
+            Updater.skip(this, release.tag);
+            sheet.dismiss();
+        }), new LinearLayout.LayoutParams(-1, dp(52)));
+        gap(body, 8);
+        body.addView(label("跳过后不再自动提醒这个版本，仍可在设置里手动检查。安装前 Android 会请你确认。",
+                13, colors.muted, false));
+        sheet.show();
+    }
+
+    private void downloadUpdate(Updater.Release release, Sheet sheet, TextView button, ProgressBar bar) {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            alert().setTitle("允许安装更新")
+                    .setMessage("需要在系统设置里允许「订阅账本」安装应用。开启后返回这里，再点一次「下载并安装」。")
+                    .setPositiveButton("去设置", (dialog, which) -> startActivity(new Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            android.net.Uri.parse("package:" + getPackageName()))))
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        if (!Updater.begin()) {
+            toast("正在检查更新，请稍后再试");
+            return;
+        }
+        button.setEnabled(false);
+        button.setAlpha(0.6f);
+        button.setText("正在下载…");
+        bar.setProgress(0);
+        bar.setVisibility(View.VISIBLE);
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            String error = null;
+            try {
+                Updater.install(app, release, (done, total) -> {
+                    if (total > 0) {
+                        int permille = (int) (done * 1000 / total);
+                        runOnUiThread(() -> bar.setProgress(permille));
+                    }
+                });
+            } catch (IOException ex) {
+                error = networkError(ex);
+            } catch (RuntimeException ex) {
+                // PackageInstaller refused the session (e.g. a SecurityException).
+                error = "无法开始安装";
+            } finally {
+                Updater.done();
+            }
+            String failure = error;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (failure == null) {
+                    // Android shows its confirm screen next; UpdateStatus reports the outcome.
+                    sheet.dismiss();
+                    return;
+                }
+                button.setEnabled(true);
+                button.setAlpha(1f);
+                button.setText("重试");
+                bar.setVisibility(View.GONE);
+                toast("更新失败：" + failure);
+            });
+        }).start();
+    }
+
+    private ProgressBar progressBar() {
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(false);
+        bar.setMax(1000);
+        LayerDrawable track = new LayerDrawable(new Drawable[]{shape(colors.line, 3),
+                new ClipDrawable(shape(colors.accent, 3), Gravity.START, ClipDrawable.HORIZONTAL)});
+        track.setId(0, android.R.id.background);
+        track.setId(1, android.R.id.progress);
+        bar.setProgressDrawable(track);
+        return bar;
+    }
+
+    /** Our own IOExceptions carry Chinese messages; the platform's network ones do not. */
+    private static String networkError(IOException ex) {
+        return ex.getClass() == IOException.class && ex.getMessage() != null
+                ? ex.getMessage() : "网络不可用，请稍后再试";
+    }
+
+    static String fileSize(long bytes) {
+        return bytes < 1024 * 1024
+                ? Math.max(1, Math.round(bytes / 1024.0)) + " KB"
+                : String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
 
     // --- Pages and adaptive layout ----------------------------------------------------------
 

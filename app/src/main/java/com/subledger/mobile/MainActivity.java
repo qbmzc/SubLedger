@@ -1,16 +1,11 @@
 package com.subledger.mobile;
 
 import android.Manifest;
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.drawable.ClipDrawable;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.InsetDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -22,16 +17,10 @@ import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.io.PushbackInputStream;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -49,11 +38,8 @@ import java.util.TreeMap;
 import java.util.function.Supplier;
 
 public final class MainActivity extends LedgerActivity {
-    private static final int SAVE_BACKUP = 10;
-    private static final int OPEN_BACKUP = 11;
     private static final int NOTIFICATIONS = 12;
     private static final int PICK_ICON = 13;
-    private static final int MAX_BACKUP_BYTES = 8 * 1024 * 1024;
     private static final String[] FILTERS = {"进行中", "近 30 天", "已停止"};
     private static final String[] CATEGORIES = {"AI", "影音", "音乐", "云存储", "工具", "游戏", "学习", "办公", "其他"};
     private static final DateTimeFormatter TODAY = DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA);
@@ -96,16 +82,6 @@ public final class MainActivity extends LedgerActivity {
         refreshRatesIfStale(ledger, this::renderSummary);
         RenewalReminder.refresh(this);
         checkForUpdate(false);
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && pendingUpdate != null) {
-            Updater.Release release = pendingUpdate;
-            pendingUpdate = null;
-            showUpdate(release);
-        }
     }
 
     @Override
@@ -155,7 +131,7 @@ public final class MainActivity extends LedgerActivity {
         boolean twoPane = twoPane();
         page = new Page("订阅账本", false, !twoPane, twoPane ? 1200 : 840, twoPane ? SIDE_DP : 0);
         page.action("统计", false, () -> open(StatsActivity.class));
-        page.action("设置", false, this::settings);
+        page.action("设置", false, () -> open(SettingsActivity.class));
         page.fab("添加订阅", () -> editor(null, false));
         LinearLayout list = page.content;
         list.setFocusableInTouchMode(true);
@@ -282,13 +258,40 @@ public final class MainActivity extends LedgerActivity {
             walletParams.setMarginStart(dp(12));
             pair.addView(walletCard(), walletParams);
             summary.addView(pair, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            summary.addView(hero, new LinearLayout.LayoutParams(-1, -2));
+            if (!ledger.wallets.isEmpty()) {
+                gap(summary, 12);
+                summary.addView(walletCard(), new LinearLayout.LayoutParams(-1, -2));
+            }
+        }
+        backupNudge();
+    }
+
+    /** Asks for a backup while there is none (or the automatic one is failing). */
+    private void backupNudge() {
+        String message = AutoBackup.nudge(this, ledger);
+        if (message == null) {
             return;
         }
-        summary.addView(hero, new LinearLayout.LayoutParams(-1, -2));
-        if (!ledger.wallets.isEmpty()) {
-            gap(summary, 12);
-            summary.addView(walletCard(), new LinearLayout.LayoutParams(-1, -2));
+        gap(summary, 12);
+        LinearLayout card = panel(colors.warn, 24);
+        card.addView(label(message, 14, colors.ink, false));
+        gap(card, 10);
+        LinearLayout buttons = row();
+        boolean configured = AutoBackup.configured(this);
+        buttons.addView(action(configured ? "去设置" : "开启自动备份", colors.hero, colors.onHero,
+                () -> open(SettingsActivity.class)), new LinearLayout.LayoutParams(0, dp(42), 1f));
+        if (!configured) {
+            LinearLayout.LayoutParams later = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            later.setMarginStart(dp(10));
+            buttons.addView(action("以后再说", colors.card, colors.ink, () -> {
+                AutoBackup.snooze(this);
+                renderSummary();
+            }), later);
         }
+        card.addView(buttons);
+        summary.addView(card, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private View figure(long value, String caption) {
@@ -382,9 +385,6 @@ public final class MainActivity extends LedgerActivity {
         render();
     }
 
-    private void open(Class<?> screen) {
-        startActivity(new Intent(this, screen));
-    }
 
     /** List width in dp, for choosing the number of card columns. */
     private int listWidthDp() {
@@ -1269,229 +1269,6 @@ public final class MainActivity extends LedgerActivity {
         return true;
     }
 
-    private void settings() {
-        List<String> items = new ArrayList<>();
-        List<Runnable> handlers = new ArrayList<>();
-        items.add(RenewalReminder.enabled(this) ? "管理系统通知" : "开启续费提醒");
-        handlers.add(() -> startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
-        if (Palette.dynamicAvailable()) {
-            boolean dynamic = Palette.dynamicEnabled(this);
-            items.add(dynamic ? "配色：跟随壁纸（点按改用应用自带配色）" : "配色：应用自带（点按改为跟随壁纸）");
-            handlers.add(() -> {
-                Palette.setDynamic(this, !dynamic);
-                RenewalReminder.refresh(this);
-                recreate();
-            });
-        }
-        items.add("检查更新（当前版本 " + Updater.installedVersion(this) + "）");
-        handlers.add(() -> checkForUpdate(true));
-        boolean auto = Updater.autoEnabled(this);
-        items.add(auto ? "自动检查更新：开（点按关闭）" : "自动检查更新：关（点按开启）");
-        handlers.add(() -> {
-            Updater.setAuto(this, !auto);
-            toast(auto ? "已关闭自动检查更新" : "已开启自动检查更新，每天最多检查一次");
-        });
-        String[] rest = {"余额账户", "扣款记录", "支出统计与汇率", "按月导出账单与发票", "导出备份（含附件）",
-                "从备份合并", "使用 Claude 模板"};
-        Runnable[] restHandlers = {
-                () -> open(WalletsActivity.class),
-                () -> open(HistoryActivity.class),
-                () -> open(StatsActivity.class),
-                this::chooseMonthToExport,
-                () -> startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
-                        .putExtra(Intent.EXTRA_TITLE, "subscriptions-" + LocalDate.now() + ".zip"), SAVE_BACKUP),
-                () -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), OPEN_BACKUP),
-                () -> editor(null, true),
-        };
-        java.util.Collections.addAll(items, rest);
-        java.util.Collections.addAll(handlers, restHandlers);
-        menu("设置", items.toArray(new String[0]), handlers.toArray(new Runnable[0]), -1);
-    }
-
-    // --- Updates ----------------------------------------------------------------------------
-
-    /** A release found while a sheet or dialog had focus; shown once the list is in front again. */
-    private Updater.Release pendingUpdate;
-
-    /** Looks for a newer release: at most daily and quietly from onResume, or on demand. */
-    private void checkForUpdate(boolean manual) {
-        if (!manual && !Updater.due(this)) {
-            return;
-        }
-        if (manual) {
-            toast("正在检查更新…");
-        }
-        if (!Updater.begin()) {
-            return;
-        }
-        Context app = getApplicationContext();
-        new Thread(() -> {
-            Updater.Release release = null;
-            String error = null;
-            try {
-                release = Updater.latest();
-                Updater.markChecked(app);
-            } catch (IOException ex) {
-                error = networkError(ex);
-            } finally {
-                Updater.done();
-            }
-            Updater.Release found = release;
-            String failure = error;
-            runOnUiThread(() -> updateChecked(found, failure, manual));
-        }).start();
-    }
-
-    private void updateChecked(Updater.Release release, String error, boolean manual) {
-        if (isFinishing() || isDestroyed()) {
-            return;
-        }
-        if (error != null) {
-            if (manual) {
-                toast("检查更新失败：" + error);
-            }
-            return;
-        }
-        String current = Updater.installedVersion(this);
-        if (release == null || !Updater.newer(release.version, current)) {
-            if (manual) {
-                toast("已是最新版本 " + current);
-            }
-            return;
-        }
-        if (!manual && release.tag.equals(Updater.skipped(this))) {
-            return;
-        }
-        // Wait for open sheets and dialogs to close rather than stacking on top of them.
-        if (hasWindowFocus()) {
-            showUpdate(release);
-        } else {
-            pendingUpdate = release;
-        }
-    }
-
-    private void showUpdate(Updater.Release release) {
-        Sheet sheet = sheet("软件更新").detents(0.6f, 1f);
-        LinearLayout body = sheet.body;
-        body.addView(heading(label("订阅账本 " + release.version, 24, colors.ink, true)));
-        gap(body, 4);
-        body.addView(label("当前版本 " + Updater.installedVersion(this)
-                + (release.size > 0 ? " · 大小 " + fileSize(release.size) : ""), 14, colors.muted, false));
-        String notes = Updater.plainNotes(release.notes);
-        if (!notes.isEmpty()) {
-            gap(body, 16);
-            LinearLayout card = panel(colors.card, 22);
-            card.addView(label("更新内容", 13, colors.accent, true));
-            gap(card, 6);
-            TextView text = label(notes, 15, colors.ink, false);
-            text.setLineSpacing(dp(4), 1f);
-            card.addView(text);
-            body.addView(card);
-        }
-        gap(body, 18);
-        ProgressBar bar = progressBar();
-        bar.setVisibility(View.GONE);
-        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(6));
-        barParams.bottomMargin = dp(14);
-        body.addView(bar, barParams);
-        TextView install = action("下载并安装", colors.hero, colors.onHero, null);
-        install.setOnClickListener(view -> downloadUpdate(release, sheet, install, bar));
-        body.addView(install, new LinearLayout.LayoutParams(-1, dp(52)));
-        gap(body, 10);
-        body.addView(action("跳过这个版本", colors.card, colors.accent, () -> {
-            Updater.skip(this, release.tag);
-            sheet.dismiss();
-        }), new LinearLayout.LayoutParams(-1, dp(52)));
-        gap(body, 8);
-        body.addView(label("跳过后不再自动提醒这个版本，仍可在设置里手动检查。安装前 Android 会请你确认。",
-                13, colors.muted, false));
-        sheet.show();
-    }
-
-    private void downloadUpdate(Updater.Release release, Sheet sheet, TextView button, ProgressBar bar) {
-        if (!getPackageManager().canRequestPackageInstalls()) {
-            alert().setTitle("允许安装更新")
-                    .setMessage("需要在系统设置里允许「订阅账本」安装应用。开启后返回这里，再点一次「下载并安装」。")
-                    .setPositiveButton("去设置", (dialog, which) -> startActivity(new Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            android.net.Uri.parse("package:" + getPackageName()))))
-                    .setNegativeButton("取消", null)
-                    .show();
-            return;
-        }
-        if (!Updater.begin()) {
-            toast("正在检查更新，请稍后再试");
-            return;
-        }
-        button.setEnabled(false);
-        button.setAlpha(0.6f);
-        button.setText("正在下载…");
-        bar.setProgress(0);
-        bar.setVisibility(View.VISIBLE);
-        Context app = getApplicationContext();
-        new Thread(() -> {
-            String error = null;
-            try {
-                Updater.install(app, release, (done, total) -> {
-                    if (total > 0) {
-                        int permille = (int) (done * 1000 / total);
-                        runOnUiThread(() -> bar.setProgress(permille));
-                    }
-                });
-            } catch (IOException ex) {
-                error = networkError(ex);
-            } catch (RuntimeException ex) {
-                // PackageInstaller refused the session (e.g. a SecurityException).
-                error = "无法开始安装";
-            } finally {
-                Updater.done();
-            }
-            String failure = error;
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) {
-                    return;
-                }
-                if (failure == null) {
-                    // Android shows its confirm screen next; UpdateStatus reports the outcome.
-                    sheet.dismiss();
-                    return;
-                }
-                button.setEnabled(true);
-                button.setAlpha(1f);
-                button.setText("重试");
-                bar.setVisibility(View.GONE);
-                toast("更新失败：" + failure);
-            });
-        }).start();
-    }
-
-    private ProgressBar progressBar() {
-        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setIndeterminate(false);
-        bar.setMax(1000);
-        LayerDrawable track = new LayerDrawable(new Drawable[]{shape(colors.line, 3),
-                new ClipDrawable(shape(colors.accent, 3), Gravity.START, ClipDrawable.HORIZONTAL)});
-        track.setId(0, android.R.id.background);
-        track.setId(1, android.R.id.progress);
-        bar.setProgressDrawable(track);
-        return bar;
-    }
-
-    /** Our own IOExceptions carry Chinese messages; the platform's network ones do not. */
-    private static String networkError(IOException ex) {
-        return ex.getClass() == IOException.class && ex.getMessage() != null
-                ? ex.getMessage() : "网络不可用，请稍后再试";
-    }
-
-    private static String fileSize(long bytes) {
-        return bytes < 1024 * 1024
-                ? Math.max(1, Math.round(bytes / 1024.0)) + " KB"
-                : String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
-    }
-
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -1502,95 +1279,9 @@ public final class MainActivity extends LedgerActivity {
             }
             return;
         }
-        android.net.Uri uri = data.getData();
         if (requestCode == PICK_ICON) {
-            finishPickingIcon(uri);
-        } else if (requestCode == SAVE_BACKUP) {
-            Ledger snapshot = ledgerStore().load();
-            File folder = AttachmentStore.folder(this);
-            new Thread(() -> {
-                try (OutputStream stream = getContentResolver().openOutputStream(uri, "wt")) {
-                    if (stream == null) {
-                        throw new IOException("无法打开备份文件");
-                    }
-                    BackupZip.write(stream, LedgerStore.encode(snapshot), folder, snapshot.fileNames());
-                    runOnUiThread(() -> toast("备份已导出（含 " + snapshot.attachments.size() + " 个附件）"));
-                } catch (Exception ex) {
-                    runOnUiThread(() -> toast("导出失败，请检查文件位置和可用空间"));
-                }
-            }, "backup-export").start();
-        } else if (requestCode == OPEN_BACKUP) {
-            File staging = new File(getCacheDir(), "import-" + java.util.UUID.randomUUID());
-            File folder = AttachmentStore.folder(this);
-            new Thread(() -> {
-                try (PushbackInputStream stream = new PushbackInputStream(
-                        openOrThrow(uri), 4)) {
-                    byte[] head = new byte[4];
-                    int read = stream.read(head);
-                    if (read > 0) {
-                        stream.unread(head, 0, read);
-                    }
-                    String json = BackupZip.isZip(head) ? BackupZip.read(stream, staging) : readJson(stream);
-                    // Keep attachments and icon pictures only when their file came with the backup or is already here.
-                    Ledger imported = LedgerStore.decode(json).keepFiles(name ->
-                            new File(staging, name).isFile() || new File(folder, name).isFile());
-                    runOnUiThread(() -> confirmImport(imported, staging));
-                } catch (Exception ex) {
-                    AttachmentStore.deleteTree(staging);
-                    runOnUiThread(() -> toast("导入失败，请选择有效的订阅账本备份（.zip 或 .json）"));
-                }
-            }, "backup-import").start();
+            finishPickingIcon(data.getData());
         }
-    }
-
-    private InputStream openOrThrow(android.net.Uri uri) throws IOException {
-        InputStream stream = getContentResolver().openInputStream(uri);
-        if (stream == null) {
-            throw new IOException("无法打开备份文件");
-        }
-        return stream;
-    }
-
-    private static String readJson(InputStream stream) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        byte[] buffer = new byte[8192];
-        int count;
-        while ((count = stream.read(buffer)) != -1) {
-            if (bytes.size() + count > MAX_BACKUP_BYTES) {
-                throw new IOException("备份文件过大");
-            }
-            bytes.write(buffer, 0, count);
-        }
-        return bytes.toString("UTF-8");
-    }
-
-    private void confirmImport(Ledger imported, File staging) {
-        if (isFinishing() || isDestroyed()) {
-            AttachmentStore.deleteTree(staging);
-            return;
-        }
-        String counts = imported.subscriptions.size() + " 条订阅";
-        if (!imported.wallets.isEmpty()) {
-            counts += "、" + imported.wallets.size() + " 个余额账户";
-        }
-        if (!imported.payments.isEmpty()) {
-            counts += "、" + imported.payments.size() + " 条扣款记录";
-        }
-        if (!imported.attachments.isEmpty()) {
-            counts += "、" + imported.attachments.size() + " 个附件";
-        }
-        alert().setTitle("合并备份")
-                .setMessage("备份中有 " + counts + "。同一条记录将以备份中的内容为准。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("合并", (dialog, button) -> {
-                    AttachmentStore.moveFrom(this, staging);
-                    if (commit(() -> ledgerStore().load().merge(imported))) {
-                        render();
-                        toast("备份已合并");
-                    }
-                })
-                .setOnDismissListener(dialog -> AttachmentStore.deleteTree(staging))
-                .show();
     }
 
     private LocalDate templateDate(boolean claudeTemplate) {

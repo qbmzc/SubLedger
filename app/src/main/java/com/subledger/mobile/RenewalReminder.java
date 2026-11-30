@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.PowerManager;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -77,15 +78,8 @@ public final class RenewalReminder extends BroadcastReceiver {
             return;
         }
 
-        NotificationManager notifications = context.getSystemService(NotificationManager.class);
-        NotificationChannel channel = new NotificationChannel(CHANNEL, "订阅续费提醒",
-                NotificationManager.IMPORTANCE_DEFAULT);
-        notifications.createNotificationChannel(channel);
-
-        PendingIntent open = PendingIntent.getActivity(context, 0,
-                new Intent(context, MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        NotificationManager notifications = channel(context);
+        PendingIntent open = openApp(context);
         SharedPreferences receipts = context.getSharedPreferences("reminders", Context.MODE_PRIVATE);
         SharedPreferences.Editor changes = receipts.edit();
         Set<String> retained = new HashSet<>();
@@ -154,8 +148,89 @@ public final class RenewalReminder extends BroadcastReceiver {
         }
         changes.apply();
         if (earliest != Long.MAX_VALUE) {
-            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, earliest, check);
+            schedule(context, alarms, earliest, check);
         }
+    }
+
+    /** On time even in Doze when exact alarms are allowed (always, through USE_EXACT_ALARM, on 13+). */
+    private static void schedule(Context context, AlarmManager alarms, long at, PendingIntent check) {
+        if (exactAllowed(context)) {
+            try {
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, check);
+                return;
+            } catch (SecurityException ex) {
+                // Revoked between the check and the call; fall back to an inexact alarm.
+            }
+        }
+        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, check);
+    }
+
+    static boolean exactAllowed(Context context) {
+        return Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager.class).canScheduleExactAlarms();
+    }
+
+    /** False when the system may hold back the app's alarms to save battery. */
+    static boolean unrestricted(Context context) {
+        PowerManager power = context.getSystemService(PowerManager.class);
+        return power != null && power.isIgnoringBatteryOptimizations(context.getPackageName());
+    }
+
+    private static NotificationManager channel(Context context) {
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "订阅续费提醒",
+                NotificationManager.IMPORTANCE_DEFAULT));
+        return notifications;
+    }
+
+    private static PendingIntent openApp(Context context) {
+        return PendingIntent.getActivity(context, 0,
+                new Intent(context, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** Posts a sample reminder right away. Returns false when notifications are off. */
+    static boolean test(Context context) {
+        if (!enabled(context)) {
+            return false;
+        }
+        channel(context).notify("test", 0, new Notification.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("测试提醒")
+                .setContentText("能看到这条通知，续费提醒就能正常送达。")
+                .setAutoCancel(true)
+                .setContentIntent(openApp(context))
+                .build());
+        return true;
+    }
+
+    /**
+     * Where this phone's maker hides the switches that let a background app keep its alarms, or
+     * null for stock Android. Paths differ a little between system versions.
+     */
+    static String makerTip() {
+        String maker = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(java.util.Locale.ROOT);
+        if (maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco")) {
+            return "小米 / 红米：在「应用信息」里打开「自启动」，并把「省电策略」设为「无限制」。";
+        }
+        if (maker.contains("huawei") || maker.contains("honor")) {
+            return "华为 / 荣耀：设置 → 应用和服务 → 应用启动管理，找到「订阅账本」，关闭「自动管理」，"
+                    + "允许自启动、关联启动和后台活动。";
+        }
+        if (maker.contains("oppo") || maker.contains("realme") || maker.contains("oneplus")) {
+            return "OPPO / 一加 / realme：在「应用信息」→「耗电管理」里允许后台运行和自启动。";
+        }
+        if (maker.contains("vivo") || maker.contains("iqoo")) {
+            return "vivo / iQOO：设置 → 电池 → 后台耗电管理，把「订阅账本」设为允许后台高耗电，"
+                    + "并在 i 管家里允许自启动。";
+        }
+        if (maker.contains("meizu")) {
+            return "魅族：在「应用信息」→「权限管理」里允许后台运行，并在手机管家里允许自启动。";
+        }
+        if (maker.contains("samsung")) {
+            return "三星：设置 → 电池 → 后台使用限制，把「订阅账本」加入「永不休眠的应用」。";
+        }
+        return null;
     }
 
     static void clearReceipt(Context context, String id) {
