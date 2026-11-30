@@ -309,7 +309,7 @@ public final class StatsActivity extends LedgerActivity {
 
         String detail;
         if (share.entry != null) {
-            detail = money(share.entry.currency, share.entry.amount) + " · " + share.entry.cycle.label;
+            detail = money(share.entry.currency, share.entry.amount) + " · " + share.entry.cycleLabel();
             Ledger.Money real = ledger.realCost(share.entry);
             if (share.entry.hasCost() || !real.currency.equals(share.entry.currency)) {
                 detail += " · 实际 " + money(real.currency, real.amount);

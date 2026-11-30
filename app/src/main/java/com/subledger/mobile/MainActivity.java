@@ -41,6 +41,14 @@ public final class MainActivity extends LedgerActivity {
     private static final int NOTIFICATIONS = 12;
     private static final int PICK_ICON = 13;
     private static final String[] FILTERS = {"进行中", "近 30 天", "已停止"};
+    /** The editor's period choices: these presets, then 自定义 (a count of {@link #CUSTOM_CYCLES}). */
+    private static final Subscription.Cycle[] PRESET_CYCLES = {Subscription.Cycle.WEEKLY,
+            Subscription.Cycle.MONTHLY, Subscription.Cycle.QUARTERLY, Subscription.Cycle.HALF_YEARLY,
+            Subscription.Cycle.YEARLY};
+    private static final String[] CYCLE_CHOICES = {"每周", "每月", "每季", "半年", "每年", "自定义"};
+    private static final Subscription.Cycle[] CUSTOM_CYCLES = {Subscription.Cycle.DAILY,
+            Subscription.Cycle.WEEKLY, Subscription.Cycle.MONTHLY, Subscription.Cycle.YEARLY};
+    private static final String[] CUSTOM_UNITS = {"天", "周", "个月", "年"};
     private static final String[] CATEGORIES = {"AI", "影音", "音乐", "云存储", "工具", "游戏", "学习", "办公", "其他"};
     private static final DateTimeFormatter TODAY = DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA);
     /** Width of the overview column on expanded windows, dp. */
@@ -132,7 +140,7 @@ public final class MainActivity extends LedgerActivity {
         page = new Page("订阅账本", false, !twoPane, twoPane ? 1200 : 840, twoPane ? SIDE_DP : 0);
         page.action("统计", false, () -> open(StatsActivity.class));
         page.action("设置", false, () -> open(SettingsActivity.class));
-        page.fab("添加订阅", () -> editor(null, false));
+        page.fab("添加订阅", () -> editor(null, null));
         LinearLayout list = page.content;
         list.setFocusableInTouchMode(true);
         LinearLayout overview = twoPane ? page.side : list;
@@ -425,7 +433,8 @@ public final class MainActivity extends LedgerActivity {
                 gap(empty, 5);
                 empty.addView(label("记录下一次续费日期、扣款金额和付款渠道。", 14, colors.muted, false));
                 gap(empty, 12);
-                empty.addView(action("使用 Claude 模板", colors.tint, colors.accent, () -> editor(null, true)),
+                empty.addView(action("从常见服务添加", colors.tint, colors.accent,
+                        () -> pickService(service -> editor(null, service))),
                         new LinearLayout.LayoutParams(-1, dp(48)));
             } else {
                 String message = !needle.isEmpty() ? "没有匹配的订阅"
@@ -466,7 +475,7 @@ public final class MainActivity extends LedgerActivity {
         content.addView(top);
         gap(content, 4);
         List<String> parts = new ArrayList<>();
-        parts.add(entry.cycle.label);
+        parts.add(entry.cycleLabel());
         parts.add(entry.mode.label);
         if (!entry.category.isEmpty()) {
             parts.add(entry.category);
@@ -511,7 +520,7 @@ public final class MainActivity extends LedgerActivity {
         List<String> items = new ArrayList<>();
         List<Runnable> handlers = new ArrayList<>();
         items.add("编辑");
-        handlers.add(() -> editor(entry, false));
+        handlers.add(() -> editor(entry, null));
         if (entry.mode == Subscription.Mode.MANUAL) {
             items.add("记录已续费");
             handlers.add(() -> confirmManualRenewal(entry));
@@ -530,7 +539,7 @@ public final class MainActivity extends LedgerActivity {
     private void details(Subscription entry) {
         Sheet sheet = sheet(entry.title).detents(0.62f, 1f).titleOnScroll();
         sheet.trailing("编辑", () -> {
-            editor(entry, false);
+            editor(entry, null);
             return true;
         });
         LinearLayout body = sheet.body;
@@ -543,7 +552,7 @@ public final class MainActivity extends LedgerActivity {
         LinearLayout titles = column();
         titles.addView(heading(label(entry.title, 22, colors.ink, true)));
         gap(titles, 2);
-        titles.addView(label(money(entry.currency, entry.amount) + " · " + entry.cycle.label + " · "
+        titles.addView(label(money(entry.currency, entry.amount) + " · " + entry.cycleLabel() + " · "
                 + entry.mode.label, 14, colors.muted, false));
         top.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
         body.addView(top);
@@ -721,12 +730,22 @@ public final class MainActivity extends LedgerActivity {
                 }).show();
     }
 
-    private void editor(Subscription entry, boolean claudeTemplate) {
+    /** Subscription editor; {@code preset} prefills a new one from the common services. */
+    private void editor(Subscription entry, Services.Service preset) {
         Sheet sheet = sheet(entry == null ? "添加订阅" : "编辑订阅").detents(0.62f, 1f).expanded();
         LinearLayout fields = sheet.body;
 
+        TextView fromService = null;
+        if (entry == null) {
+            fromService = action("从常见服务选择", colors.tint, colors.accent, null);
+            fromService.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
+                    new Glyph(Glyph.FORWARD, colors.accent, dp(16)), null);
+            fromService.setCompoundDrawablePadding(dp(2));
+            fields.addView(fromService, new LinearLayout.LayoutParams(-1, dp(44)));
+        }
+
         EditText name = input("例如 Claude Pro", entry == null
-                ? claudeTemplate ? "Claude Pro" : "" : entry.title,
+                ? preset != null ? preset.title : "" : entry.title,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, 100);
         IconChoice icon = new IconChoice(entry);
         ImageView iconPreview = new ImageView(this);
@@ -757,7 +776,7 @@ public final class MainActivity extends LedgerActivity {
                 InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 20);
         amount.setContentDescription("单次金额");
         priceRow.addView(amount, new LinearLayout.LayoutParams(0, -2, 1f));
-        EditText currency = input("币种", entry == null ? claudeTemplate ? "USD" : "CNY" : entry.currency,
+        EditText currency = input("币种", entry == null ? preset != null ? preset.currency : "CNY" : entry.currency,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS, 3);
         currency.setContentDescription("币种，三字母代码，例如 CNY、USD、JPY");
         LinearLayout.LayoutParams currencyParams = new LinearLayout.LayoutParams(dp(96), -2);
@@ -765,16 +784,35 @@ public final class MainActivity extends LedgerActivity {
         priceRow.addView(currency, currencyParams);
         addField(fields, "单次金额与币种", priceRow);
 
-        Segmented cycle = segmented(labels(Subscription.Cycle.values()),
-                entry == null ? Subscription.Cycle.MONTHLY.ordinal() : entry.cycle.ordinal(), null);
+        // Common periods, or 自定义: "每 N 天/周/个月/年".
+        int presetCycle = entry != null ? cycleChoice(entry.cycle, entry.every)
+                : cycleChoice(preset != null ? preset.cycle : Subscription.Cycle.MONTHLY, 1);
+        boolean custom = presetCycle < 0;
+        LinearLayout customRow = row();
+        customRow.setGravity(Gravity.CENTER_VERTICAL);
+        customRow.addView(label("每", 16, colors.ink, false));
+        EditText every = input("数量", custom ? Integer.toString(entry.every) : "",
+                InputType.TYPE_CLASS_NUMBER, 3);
+        every.setContentDescription("周期数量");
+        LinearLayout.LayoutParams everyParams = new LinearLayout.LayoutParams(dp(84), -2);
+        everyParams.setMarginStart(dp(10));
+        everyParams.setMarginEnd(dp(10));
+        customRow.addView(every, everyParams);
+        Segmented unit = segmented(CUSTOM_UNITS, custom ? customUnit(entry.cycle) : 2, null);
+        customRow.addView(unit, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        customRow.setVisibility(custom ? View.VISIBLE : View.GONE);
+        Segmented cycle = segmented(CYCLE_CHOICES, custom ? PRESET_CYCLES.length : presetCycle,
+                index -> customRow.setVisibility(index == PRESET_CYCLES.length ? View.VISIBLE : View.GONE));
         addField(fields, "账单周期", cycle);
         cycle.getLayoutParams().height = dp(42);
+        gap(fields, 8);
+        fields.addView(customRow, new LinearLayout.LayoutParams(-1, -2));
         Segmented mode = segmented(labels(Subscription.Mode.values()),
                 entry == null ? Subscription.Mode.AUTO.ordinal() : entry.mode.ordinal(), null);
         addField(fields, "续费状态", mode);
         mode.getLayoutParams().height = dp(42);
 
-        LocalDate[] selectedDate = {entry == null ? templateDate(claudeTemplate) : entry.anchor};
+        LocalDate[] selectedDate = {entry == null ? today : entry.anchor};
         TextView date = pickerField(selectedDate[0].toString());
         date.setOnClickListener(view -> chooseDate(selectedDate[0], selected -> {
             selectedDate[0] = selected;
@@ -803,12 +841,11 @@ public final class MainActivity extends LedgerActivity {
         }
         java.util.Collections.addAll(categoryOptions, CATEGORIES);
         AutoCompleteTextView category = suggestInput("例如 AI、影音、云存储",
-                entry == null ? claudeTemplate ? "AI" : "" : entry.category,
+                entry == null ? preset != null ? preset.category : "" : entry.category,
                 new ArrayList<>(categoryOptions), 30);
         addField(more, "分类", category);
 
-        EditText payment = input("例如美区 Apple ID 礼品卡余额", entry == null
-                ? claudeTemplate ? "美区 Apple ID 礼品卡余额" : "" : entry.payment,
+        EditText payment = input("例如美区 Apple ID 礼品卡余额", entry == null ? "" : entry.payment,
                 InputType.TYPE_CLASS_TEXT, 120);
         addField(more, "付款渠道", payment);
 
@@ -871,7 +908,7 @@ public final class MainActivity extends LedgerActivity {
                 more.animate().alpha(1f).setDuration(220).setInterpolator(Motion.EMPHASIZED).start();
             }
         };
-        more.setVisibility(filled || claudeTemplate ? View.GONE : View.VISIBLE);
+        more.setVisibility(filled ? View.GONE : View.VISIBLE);
         toggle[0].run();
         disclosure.setOnClickListener(view -> toggle[0].run());
         fields.addView(disclosure, new LinearLayout.LayoutParams(-1, -2));
@@ -883,8 +920,20 @@ public final class MainActivity extends LedgerActivity {
                     new LinearLayout.LayoutParams(-1, dp(50)));
         }
 
+        if (fromService != null) {
+            fromService.setOnClickListener(view -> pickService(service -> {
+                name.setText(service.title);
+                name.setSelection(name.length());
+                currency.setText(service.currency);
+                category.setText(service.category, false);
+                cycle.select(cycleChoice(service.cycle, 1), true);
+                amount.requestFocus();
+            }));
+        }
+
         Supplier<String> state = () -> String.join("\u0001", fieldValue(name), fieldValue(amount),
-                fieldValue(currency), Integer.toString(cycle.selected()), Integer.toString(mode.selected()),
+                fieldValue(currency), Integer.toString(cycle.selected()), fieldValue(every),
+                Integer.toString(unit.selected()), Integer.toString(mode.selected()),
                 selectedDate[0].toString(), Boolean.toString(trial.isChecked()), fieldValue(days),
                 fieldValue(category), fieldValue(payment), Integer.toString(walletChoice.getSelectedItemPosition()),
                 fieldValue(costAmount), fieldValue(costCode), fieldValue(split), fieldValue(note),
@@ -946,7 +995,26 @@ public final class MainActivity extends LedgerActivity {
             b.title = title;
             b.amount = value;
             b.currency = code;
-            b.cycle = Subscription.Cycle.values()[cycle.selected()];
+            if (cycle.selected() < PRESET_CYCLES.length) {
+                b.cycle = PRESET_CYCLES[cycle.selected()];
+                b.every = 1;
+            } else {
+                int count;
+                try {
+                    count = Integer.parseInt(fieldValue(every));
+                } catch (NumberFormatException ex) {
+                    count = 0;
+                }
+                b.cycle = CUSTOM_CYCLES[unit.selected()];
+                b.every = count;
+                long length = (long) count * (b.cycle.byDays() ? b.cycle.days() : b.cycle.months());
+                if (count < 1 || length > (b.cycle.byDays()
+                        ? Subscription.MAX_PERIOD_DAYS : Subscription.MAX_PERIOD_MONTHS)) {
+                    every.setError(count < 1 ? "请输入周期数量，例如 2" : "周期太长：按天或周最多 10 年，按月或年最多 100 年");
+                    every.requestFocus();
+                    return false;
+                }
+            }
             b.mode = Subscription.Mode.values()[mode.selected()];
             b.anchor = selectedDate[0];
             if (entry != null && entry.mode == Subscription.Mode.AUTO
@@ -992,7 +1060,7 @@ public final class MainActivity extends LedgerActivity {
             }
             boolean firstEntry = ledger.subscriptions.isEmpty();
             boolean resetReminder = entry != null && (entry.reminderDays != updated.reminderDays
-                    || entry.mode != updated.mode || entry.cycle != updated.cycle
+                    || entry.mode != updated.mode || entry.cycle != updated.cycle || entry.every != updated.every
                     || entry.trial != updated.trial || !entry.anchor.equals(updated.anchor));
             if (!save(updated, resetReminder)) {
                 return false;
@@ -1284,11 +1352,6 @@ public final class MainActivity extends LedgerActivity {
         }
     }
 
-    private LocalDate templateDate(boolean claudeTemplate) {
-        LocalDate knownRenewal = LocalDate.of(2026, 12, 12);
-        return claudeTemplate && !knownRenewal.isBefore(today) ? knownRenewal : today;
-    }
-
     private boolean withinThirtyDays(LocalDate date) {
         return !date.isBefore(today) && !date.isAfter(today.plusDays(30));
     }
@@ -1298,12 +1361,61 @@ public final class MainActivity extends LedgerActivity {
         return days < 0 ? "提醒已关闭" : days == 0 ? event + "当天提醒" : event + "前 " + days + " 天提醒";
     }
 
-    private static String[] labels(Subscription.Cycle[] cycles) {
-        String[] names = new String[cycles.length];
-        for (int i = 0; i < cycles.length; i++) {
-            names[i] = cycles[i].label;
+    /** Index of the preset for this period, or −1 when it needs 自定义. */
+    private static int cycleChoice(Subscription.Cycle cycle, int every) {
+        for (int i = 0; every == 1 && i < PRESET_CYCLES.length; i++) {
+            if (PRESET_CYCLES[i] == cycle) {
+                return i;
+            }
         }
-        return names;
+        return -1;
+    }
+
+    private static int customUnit(Subscription.Cycle cycle) {
+        for (int i = 0; i < CUSTOM_CYCLES.length; i++) {
+            if (CUSTOM_CYCLES[i] == cycle) {
+                return i;
+            }
+        }
+        return 2;
+    }
+
+    /** Sheet of common services by category; choosing one closes it and passes it on. */
+    private void pickService(java.util.function.Consumer<Services.Service> chosen) {
+        Sheet sheet = sheet("常见服务").detents(0.7f, 1f);
+        LinearLayout body = sheet.body;
+        body.addView(label("选择后会填好名称、分类、币种和账单周期。金额和续费日期请按你自己的账单填写。",
+                13, colors.muted, false));
+        int columns = columns(Math.min(widthDp(), 640) - 40, 150, 10);
+        for (Map.Entry<String, List<Services.Service>> group : Services.byCategory().entrySet()) {
+            gap(body, 16);
+            body.addView(label(group.getKey(), 13, colors.muted, true));
+            gap(body, 8);
+            List<View> tiles = new ArrayList<>();
+            for (Services.Service service : group.getValue()) {
+                LinearLayout tile = row();
+                tile.setGravity(Gravity.CENTER_VERTICAL);
+                tile.setMinimumHeight(dp(52));
+                tile.setPadding(dp(12), dp(8), dp(12), dp(8));
+                tile.addView(iconView(null, service.title, 32), new LinearLayout.LayoutParams(dp(32), dp(32)));
+                TextView title = label(service.title, 14, colors.ink, false);
+                title.setMaxLines(2);
+                LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1f);
+                titleParams.setMarginStart(dp(10));
+                tile.addView(title, titleParams);
+                tappable(tile, colors.card, 16, () -> {
+                    sheet.dismiss();
+                    chosen.accept(service);
+                });
+                tile.setContentDescription(service.title);
+                tiles.add(tile);
+            }
+            LinearLayout grid = column();
+            body.addView(grid);
+            grid(grid, tiles, columns, 10);
+        }
+        gap(body, 16);
+        sheet.show();
     }
 
     private static String[] labels(Subscription.Mode[] modes) {

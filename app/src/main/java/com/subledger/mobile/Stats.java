@@ -82,6 +82,7 @@ final class Stats {
         Map<String, BigDecimal[]> categories = new LinkedHashMap<>();
         Map<String, BigDecimal[]> payments = new LinkedHashMap<>();
         Map<String, BigDecimal[]> cycles = new LinkedHashMap<>();
+        Map<String, Double> periodDays = new java.util.HashMap<>();
         YearMonth first = YearMonth.from(today);
         LocalDate end = first.plusMonths(MONTHS_AHEAD).atDay(1);
         List<List<Charge>> buckets = new ArrayList<>();
@@ -108,7 +109,8 @@ final class Stats {
             perItem.add(new Share(entry.title, perMonth, 1, entry));
             add(categories, entry.category.isEmpty() ? "未分类" : entry.category, perMonth);
             add(payments, entry.payment.isEmpty() ? "未填写付款渠道" : entry.payment, perMonth);
-            add(cycles, entry.cycle.label, perMonth);
+            add(cycles, entry.cycleLabel(), perMonth);
+            periodDays.put(entry.cycleLabel(), entry.periodDays());
 
             // Charges already recorded today are not upcoming. Manual renewals are projected
             // along the same cycle as an estimate.
@@ -128,11 +130,12 @@ final class Stats {
                 .thenComparing(share -> share.label, String.CASE_INSENSITIVE_ORDER);
         perItem.sort(largestFirst);
         List<Share> cycleShares = new ArrayList<>();
-        for (Subscription.Cycle cycle : Subscription.Cycle.values()) {
-            BigDecimal[] total = cycles.get(cycle.label);
-            if (total != null) {
-                cycleShares.add(new Share(cycle.label, total[0], total[1].intValue(), null));
-            }
+        // Shortest period first.
+        List<String> periods = new ArrayList<>(cycles.keySet());
+        periods.sort(Comparator.comparing(periodDays::get));
+        for (String period : periods) {
+            BigDecimal[] total = cycles.get(period);
+            cycleShares.add(new Share(period, total[0], total[1].intValue(), null));
         }
 
         List<Month> projected = new ArrayList<>();

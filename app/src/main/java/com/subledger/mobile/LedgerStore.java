@@ -20,14 +20,15 @@ import java.util.Set;
  * split bills, wallets, price history and payments; 4 added top-up records and attachment
  * metadata (the files travel in the ZIP backup, see {@link BackupZip}); 5 added subscription icons;
  * 6 keeps invoices per billing period (files of older versions that were attached to a subscription
- * move to the payment of the month they were added in, see {@link Ledger#regroupAttachments}).
+ * move to the payment of the month they were added in, see {@link Ledger#regroupAttachments});
+ * 7 added the DAILY and HALF_YEARLY cycles and the optional {@code every} multiplier (absent = 1).
  * Older versions still decode.
  */
 final class LedgerStore {
     private static final String PREFS = "ledger";
     private static final String KEY = "subscriptions";
     private static final String REVISION = "revision";
-    static final int VERSION = 6;
+    static final int VERSION = 7;
     private final SharedPreferences prefs;
 
     LedgerStore(Context context) {
@@ -90,6 +91,9 @@ final class LedgerStore {
                     .put("category", entry.category)
                     .put("trial", entry.trial)
                     .put("splitWays", entry.splitWays);
+            if (entry.every != 1) {
+                row.put("every", entry.every);
+            }
             if (entry.hasCost()) {
                 row.put("cost", entry.cost.toPlainString()).put("costCurrency", entry.costCurrency);
             }
@@ -195,6 +199,7 @@ final class LedgerStore {
             b.currency = row.getString("currency");
             b.anchor = LocalDate.parse(row.getString("date"));
             b.cycle = Subscription.Cycle.valueOf(row.getString("cycle"));
+            b.every = version >= 7 ? row.optInt("every", 1) : 1;
             b.mode = Subscription.Mode.valueOf(row.getString("mode"));
             b.reminderDays = row.getInt("reminderDays");
             b.payment = row.getString("payment");

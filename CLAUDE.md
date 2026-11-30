@@ -39,7 +39,7 @@ The same jar's real `org.json` classes can be put on the runtime classpath to ex
   Never send subscription data off the device. `allowBackup="false"`. Backups (manual export and `AutoBackup`) are written only where the user points through the Storage Access Framework; the app itself never uploads them.
 - **No XML layouts for app screens.** All activity UI is built in code. The only layout XML is `res/layout/widget.xml`, because `RemoteViews` requires one.
 - **Attachments stay on the device** in `files/attachments/<id>.jpg|pdf`. They are never uploaded anywhere; "upload" in the UI means picking a file into the app.
-- **Keep bookkeeping logic Android-free.** `Subscription`, `Wallet`, `Payment`, `TopUp`, `Attachment`, `Icons`, `MonthlyReport`, `Ledger`, `Rates`, `Stats` and `BackupZip` use only `java.*`, so they can be compiled and tested with a plain `javac --release 8` harness.
+- **Keep bookkeeping logic Android-free.** `Subscription`, `Wallet`, `Payment`, `TopUp`, `Attachment`, `Icons`, `MonthlyReport`, `Ledger`, `Rates`, `Stats`, `Services` and `BackupZip` use only `java.*`, so they can be compiled and tested with a plain `javac --release 8` harness.
 - **Colours come from `LedgerActivity.Palette`**, never literals in screens. The palette is chosen by role (`hero` is the strong surface behind `onHero` text, `heroText` is secondary text on it, `accent` is the accent for text and marks, `tint` is a soft accent background, `amber` marks warnings and destructive actions, `warn` is a soft warning background derived from `amber`, `raised` is a surface lifted above `line`, `scrim` dims behind sheets, `ripple` is the pressed overlay). On Android 12+ the palette is built from the wallpaper's tonal palettes (`system_accent*` / `system_neutral*`, Material You) unless the user turns it off in settings (SharedPreferences `appearance`/`dynamic`); then, and before Android 12, it is the app's own slate-and-blue `Palette.LIGHT` / `Palette.DARK`. The theme matches through `res/values-v31/` and `values-night-v31/` (dynamic accent and window background) and the `BrandColors` overlay, applied in `LedgerActivity.onCreate` when wallpaper colours are off. The widget uses `@color/widget_*` resources with night and `-v31` (wallpaper) variants.
 - **Shapes are continuous-curvature.** Rounded surfaces use `Squircle` (via `shape()` / `ripple()`), not `GradientDrawable` corners; only full circles (e.g. switch knobs) use ovals.
 - **Adaptive layout by window width** (`widthDp()`): compact < 600 dp (phones), `medium()` 600–839, `expanded()` ≥ 840 (desktop windows). Screens cap their content width and lay cards out with `grid(...)`/`columns(...)`; never assume a phone-width screen.
@@ -51,7 +51,8 @@ All source files are in `app/src/main/java/com/subledger/mobile/`.
 ### Model (pure Java, immutable)
 
 - **`Subscription`**: created and copied through `Subscription.Builder` (`toBuilder()`). The constructor is the single validation point and throws `IllegalArgumentException`, which callers catch and show to the user. It covers the id/wallet UUIDs, the text field lengths, the year range 1900–9998, `reminderDays` −1..90, `splitWays` 1..99, at most 50 price points, and currency-scale checks through `validMoney`.
-  - Date math: `anchor` is the date the user entered. For `AUTO`, renewals are `anchor + n·cycle` (`occurrence`, `indexOnOrAfter`). For `MANUAL`/`ENDED`, `anchor` itself is the next date.
+  - Billing period: `every` × `cycle` (`DAILY`, `WEEKLY`, `MONTHLY`, `QUARTERLY`, `HALF_YEARLY`, `YEARLY`), at most 3660 days or 1200 months. The constructor stores it in canonical form (whole weeks → `WEEKLY`, whole years → `YEARLY`, 3 and 6 months → `QUARTERLY`/`HALF_YEARLY` with `every` 1), so equal periods compare and display the same; `cycleLabel()` is the text ("每月", "每 2 年"), `periodDays()` orders periods. `perMonth` counts 365 days and 52 weeks a year.
+  - Date math: `anchor` is the date the user entered. For `AUTO`, renewals are `anchor + n·period` (`occurrence`, `indexOnOrAfter`; day-based units step by days, the others by calendar months). For `MANUAL`/`ENDED`, `anchor` itself is the next date.
   - Optional fields:
     - `category`.
     - `trial`: the anchor is the trial end and first charge.
@@ -66,6 +67,7 @@ All source files are in `app/src/main/java/com/subledger/mobile/`.
 - **`Payment`**: one recorded charge. It stores the bill (`amount`/`currency`) and the real `cost`/`costCurrency`, which is **fixed at record time** (converted to the base currency then, if a rate exists), so later rate changes never rewrite history. `Payment.idFor(subscriptionId, renewalDate)` is a name-based UUID, so re-recording or merging backups cannot duplicate a renewal.
 - **`TopUp`**: one wallet top-up (amount in the wallet currency, plus an optional amount actually paid).
 - **`MonthlyReport`**: a month's statement (not a backup): CSV with BOM (payments, top-ups, total of the user's share; cells are quoted and formula-defused) plus the month's payment and top-up files renamed `发票/<date> <title> <currency> <amount>.pdf|jpg` (unique, sanitized). `months(ledger)` lists months with records.
+- **`Services`**: the quick-add catalogue (see "Common services" below).
 - **`Icons`**: text badges. The user's text/colour win, else a `PRESETS` entry matched by keyword in the lower-case title (abbreviation + brand colour only; never bundle or download logos), else the title's first code point on an `AUTO` colour chosen by a stable hash. `Badge.textColor()` picks black or white by WCAG contrast; every `AUTO` colour must keep white text at ≥ 4.5:1.
 - **`Attachment`**: metadata for one JPEG or PDF file, owned by a subscription, a top-up or a payment (`ownerId`). `FILE_PATTERN` is the only file name accepted from backups.
 - **`Ledger`**: a snapshot of subscriptions, wallets, payments, top-ups and attachments. The constructor drops top-ups of missing wallets and attachments of missing owners, so deleting any record also deletes its attachments. Inside `Ledger`, `with(...)` copies the snapshot while keeping the top-ups and attachments. Every bookkeeping rule is a method that returns a new `Ledger`:
@@ -83,13 +85,14 @@ All source files are in `app/src/main/java/com/subledger/mobile/`.
 
 ### Persistence
 
-- **`LedgerStore`**: the whole `Ledger` is stored as one JSON string in SharedPreferences `ledger`/`subscriptions`, written with `commit()`. A `revision` counter changes on every save, so screens can tell when to re-render. `encode`/`decode` are also the user-facing backup format, currently **version 6** (`LedgerStore.VERSION`):
+- **`LedgerStore`**: the whole `Ledger` is stored as one JSON string in SharedPreferences `ledger`/`subscriptions`, written with `commit()`. A `revision` counter changes on every save, so screens can tell when to re-render. `encode`/`decode` are also the user-facing backup format, currently **version 7** (`LedgerStore.VERSION`):
   - version 1: subscriptions only;
   - version 2: added the optional cost;
   - version 3: added the category, trial, split, wallet link, prices, `recordedThrough`, and the `wallets` and `payments` arrays;
   - version 4: added the `topUps` and `attachments` arrays;
   - version 5: added the subscription icon fields (`iconText`, `iconColor` as `#RRGGBB`, `iconImage`);
-  - version 6: no shape change; marks invoices as kept per billing period. Decoding version < 6 runs `Ledger.regroupAttachments()` (the stored data is upgraded on the next save).
+  - version 6: no shape change; marks invoices as kept per billing period. Decoding version < 6 runs `Ledger.regroupAttachments()` (the stored data is upgraded on the next save);
+  - version 7: added the `DAILY` and `HALF_YEARLY` cycles and the optional `every` multiplier (written only when it is not 1).
   Older versions still decode. Ids must be unique across all arrays. **Changing the JSON shape changes the backup format.** Bump `VERSION` and keep decoding the older versions.
 - **`BackupZip`**: the backup file is a ZIP containing `ledger.json` plus `attachments/<file>`. `read` extracts into a staging directory, accepts only `ledger.json` and names matching `Attachment.FILE_PATTERN` (this prevents zip slip), and enforces per-entry and total size caps. Import auto-detects ZIP vs plain JSON by the `PK\3\4` header, so old `.json` backups still import.
 - **`AttachmentStore`** (Android): copies picked files into `cache/incoming` on a background thread. Images are re-encoded to JPEG with the longest edge at most 2400 px, EXIF rotation applied; PDFs are checked for the `%PDF` header. The files move into `files/attachments` on the UI thread right before `commit`. `commit` calls `prune`, which deletes unreferenced files, so a file must never sit in the attachments folder without a record about to be saved. `AttachmentStore` also provides thumbnails through an `LruCache`. Icon pictures (`copyIcon`: centre-cropped 256 px JPEG) follow the same rule: picked into `cache/incoming`, moved in by `moveIcon` just before the editor saves, discarded when the editor is cancelled.
@@ -132,9 +135,9 @@ All source files are in `app/src/main/java/com/subledger/mobile/`.
 
 Every mutation goes through `commit(() -> ledgerStore().load().<operation>(...))`. It saves the result and runs `RenewalReminder.refresh`, which also updates the widget. Callers then re-render. When an edit changes the anchor, cycle, mode, trial or `reminderDays`, when a manual renewal is recorded, or when a subscription is deleted, call `RenewalReminder.clearReceipt(id)` **before** `commit`. Otherwise the stale receipt suppresses the new reminder or leaves an orphaned notification.
 
-### "Claude 模板"
+### Common services
 
-The editor has a template mode (`editor(null, true)`) that prefills "Claude Pro", the category AI, and a hard-coded known renewal date (`templateDate`, currently 2026-12-12; it falls back to today once that date has passed). The README states that the user must confirm the amount and date before saving.
+`Services` (pure Java) lists common services with a name, category, usual currency and cycle, never a price. Every name must match an `Icons.PRESETS` keyword so its badge shows the brand colour. The editor of a new subscription has "从常见服务选择", which opens `pickService` and fills the form in place; the empty list's "从常见服务添加" opens the picker first and then the editor prefilled (`editor(null, service)`). The editor's cycle control offers 每周/每月/每季/半年/每年 and 自定义 (a count of 天/周/个月/年).
 
 ## Distribution note (from README)
 

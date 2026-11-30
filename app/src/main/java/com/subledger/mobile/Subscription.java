@@ -18,24 +18,51 @@ final class Subscription {
     static final int MAX_SPLIT = 99;
     static final BigDecimal MAX_AMOUNT = new BigDecimal("999999999");
 
+    /**
+     * The unit of a billing period; {@link #every} multiplies it. Day-based units step by days,
+     * the others by calendar months (so a monthly bill on the 31st falls on the last day of
+     * shorter months).
+     */
     enum Cycle {
-        WEEKLY("每周"), MONTHLY("每月"), QUARTERLY("每季"), YEARLY("每年");
+        DAILY("每天", "天"), WEEKLY("每周", "周"), MONTHLY("每月", "个月"), QUARTERLY("每季", "季"),
+        HALF_YEARLY("每半年", "半年"), YEARLY("每年", "年");
 
+        /** The period when {@link #every} is 1, e.g. "每月". */
         final String label;
+        /** The unit after a count, e.g. "个月" in "每 2 个月". */
+        final String unit;
 
-        Cycle(String label) {
+        Cycle(String label, String unit) {
             this.label = label;
+            this.unit = unit;
+        }
+
+        boolean byDays() {
+            return this == DAILY || this == WEEKLY;
+        }
+
+        int days() {
+            switch (this) {
+                case DAILY: return 1;
+                case WEEKLY: return 7;
+                default: throw new IllegalStateException("Month-based cycle");
+            }
         }
 
         int months() {
             switch (this) {
                 case MONTHLY: return 1;
                 case QUARTERLY: return 3;
+                case HALF_YEARLY: return 6;
                 case YEARLY: return 12;
-                default: throw new IllegalStateException("Weekly cycle uses days");
+                default: throw new IllegalStateException("Day-based cycle");
             }
         }
     }
+
+    /** Longest billing periods: ten years for day-based units, a hundred for month-based ones. */
+    static final int MAX_PERIOD_DAYS = 3660;
+    static final int MAX_PERIOD_MONTHS = 1200;
 
     enum Mode {
         AUTO("自动续费"), MANUAL("手动续费"), ENDED("已停止");
@@ -63,7 +90,13 @@ final class Subscription {
     final String id, title, currency, payment, note, category;
     final BigDecimal amount;
     final LocalDate anchor;
+    /**
+     * The billing period is {@code every} × {@link #cycle}. Always canonical: whole weeks are
+     * WEEKLY, whole years YEARLY, 3 and 6 months QUARTERLY and HALF_YEARLY with every = 1, so
+     * equal periods compare and display the same.
+     */
     final Cycle cycle;
+    final int every;
     final Mode mode;
     /** Days before a renewal to remind, -1 when off. */
     final int reminderDays;
@@ -112,6 +145,10 @@ final class Subscription {
                 || b.splitWays < 1 || b.splitWays > MAX_SPLIT || b.prices.size() > MAX_PRICES) {
             throw new IllegalArgumentException("订阅字段超出范围");
         }
+        long length = b.cycle.byDays() ? (long) b.cycle.days() * b.every : (long) b.cycle.months() * b.every;
+        if (b.every < 1 || length > (b.cycle.byDays() ? MAX_PERIOD_DAYS : MAX_PERIOD_MONTHS)) {
+            throw new IllegalArgumentException("账单周期超出范围");
+        }
         if ((b.cost == null) != (b.costCurrency == null)) {
             throw new IllegalArgumentException("实际成本需要同时填写金额和币种");
         }
@@ -121,7 +158,19 @@ final class Subscription {
         title = b.title.trim();
         amount = b.amount;
         anchor = b.anchor;
-        cycle = b.cycle;
+        if (b.cycle.byDays()) {
+            cycle = length % 7 == 0 ? Cycle.WEEKLY : Cycle.DAILY;
+            every = (int) (length % 7 == 0 ? length / 7 : length);
+        } else if (length % 12 == 0) {
+            cycle = Cycle.YEARLY;
+            every = (int) (length / 12);
+        } else if (length == 6 || length == 3) {
+            cycle = length == 6 ? Cycle.HALF_YEARLY : Cycle.QUARTERLY;
+            every = 1;
+        } else {
+            cycle = Cycle.MONTHLY;
+            every = (int) length;
+        }
         mode = b.mode;
         reminderDays = b.reminderDays;
         payment = b.payment.trim();
@@ -145,6 +194,7 @@ final class Subscription {
         BigDecimal amount = BigDecimal.ZERO;
         LocalDate anchor = LocalDate.now();
         Cycle cycle = Cycle.MONTHLY;
+        int every = 1;
         Mode mode = Mode.AUTO;
         int reminderDays = -1;
         BigDecimal cost;
@@ -174,6 +224,7 @@ final class Subscription {
         b.amount = amount;
         b.anchor = anchor;
         b.cycle = cycle;
+        b.every = every;
         b.mode = mode;
         b.reminderDays = reminderDays;
         b.cost = cost;
@@ -212,20 +263,30 @@ final class Subscription {
         return cost != null;
     }
 
+    /** "每月", or "每 2 年" when the period is a multiple. */
+    String cycleLabel() {
+        return every == 1 ? cycle.label : "每 " + every + " " + cycle.unit;
+    }
+
+    /** Rough length of a billing period in days, for ordering periods. */
+    double periodDays() {
+        return cycle.byDays() ? cycle.days() * every : cycle.months() * every * 30.436875;
+    }
+
     LocalDate occurrence(long index) {
-        if (cycle == Cycle.WEEKLY) {
-            return anchor.plusWeeks(index);
+        if (cycle.byDays()) {
+            return anchor.plusDays(index * cycle.days() * every);
         }
-        return anchor.plusMonths(index * cycle.months());
+        return anchor.plusMonths(index * cycle.months() * every);
     }
 
     long indexOnOrAfter(LocalDate date) {
         if (!anchor.isBefore(date)) {
             return 0;
         }
-        long index = cycle == Cycle.WEEKLY
-                ? ChronoUnit.DAYS.between(anchor, date) / 7
-                : ChronoUnit.MONTHS.between(YearMonth.from(anchor), YearMonth.from(date)) / cycle.months();
+        long index = cycle.byDays()
+                ? ChronoUnit.DAYS.between(anchor, date) / ((long) cycle.days() * every)
+                : ChronoUnit.MONTHS.between(YearMonth.from(anchor), YearMonth.from(date)) / ((long) cycle.months() * every);
         return occurrence(index).isBefore(date) ? index + 1 : index;
     }
 
@@ -248,7 +309,7 @@ final class Subscription {
         }
         if (mode == Mode.MANUAL) {
             // The anchor is the next renewal, so the running period started one cycle earlier.
-            LocalDate previous = cycle == Cycle.WEEKLY ? anchor.minusWeeks(1) : anchor.minusMonths(cycle.months());
+            LocalDate previous = occurrence(-1);
             return previous.isAfter(today) ? null : previous;
         }
         return null;
@@ -262,10 +323,14 @@ final class Subscription {
     /** Converts a per-period value into a monthly estimate for this cycle. */
     BigDecimal perMonth(BigDecimal value) {
         switch (cycle) {
-            case WEEKLY: return value.multiply(BigDecimal.valueOf(52)).divide(BigDecimal.valueOf(12), MathContext.DECIMAL128);
-            case QUARTERLY: return value.divide(BigDecimal.valueOf(3), MathContext.DECIMAL128);
-            case YEARLY: return value.divide(BigDecimal.valueOf(12), MathContext.DECIMAL128);
-            default: return value;
+            // 365 days and 52 weeks a year.
+            case DAILY: return value.multiply(BigDecimal.valueOf(365))
+                    .divide(BigDecimal.valueOf(12L * every), MathContext.DECIMAL128);
+            case WEEKLY: return value.multiply(BigDecimal.valueOf(52))
+                    .divide(BigDecimal.valueOf(12L * every), MathContext.DECIMAL128);
+            default:
+                int months = cycle.months() * every;
+                return months == 1 ? value : value.divide(BigDecimal.valueOf(months), MathContext.DECIMAL128);
         }
     }
 
