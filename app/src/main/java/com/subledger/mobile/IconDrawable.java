@@ -16,34 +16,45 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 
 /**
- * Subscription icon as a continuous-corner tile, like an app icon: the picked picture, or a text
- * badge from {@link Icons}.
+ * Subscription icon as a continuous-corner tile, like an app icon: the picked picture, a built-in
+ * symbol on the badge colour, or a text badge from {@link Icons}.
  */
 final class IconDrawable extends Drawable {
     /** Corner radius as a share of the side. */
-    private static final float CORNER = 0.27f;
+    static final float CORNER = 0.27f;
+    /** Side of the symbol's 24-unit grid as a share of the tile. */
+    private static final float SYMBOL_SHARE = 0.62f;
     private final Icons.Badge badge;
+    private final Path symbol;
     private final Bitmap picture;
     private final int size;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint image = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path tile = new Path();
     private final Path outline = new Path();
 
     /**
-     * @param picture icon picture, or null for the badge
+     * @param symbol built-in symbol drawn instead of the badge text, or null
+     * @param picture icon picture (wins over both), or null
      * @param ringColor thin outline so dark or light badges stay visible on any surface
      */
-    IconDrawable(Icons.Badge badge, Bitmap picture, int size, int ringColor, float ringWidth) {
+    IconDrawable(Icons.Badge badge, Symbols.Symbol symbol, Bitmap picture, int size, int ringColor, float ringWidth) {
         this.badge = badge;
+        this.symbol = symbol == null ? null : Glyph.path(symbol);
         this.picture = picture;
         this.size = size;
         fill.setColor(0xFF000000 | badge.color);
         text.setColor(0xFF000000 | badge.textColor());
         text.setTypeface(Typeface.DEFAULT_BOLD);
         text.setTextAlign(Paint.Align.CENTER);
+        stroke.setColor(0xFF000000 | badge.textColor());
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+        stroke.setStrokeJoin(Paint.Join.ROUND);
+        stroke.setStrokeWidth(2f);
         ring.setStyle(Paint.Style.STROKE);
         ring.setColor(ringColor);
         ring.setStrokeWidth(ringWidth);
@@ -55,8 +66,10 @@ final class IconDrawable extends Drawable {
     /** Icon for a subscription, or for a deleted one's title when {@code entry} is null. */
     static IconDrawable of(Context context, Subscription entry, String title, int size, int ringColor) {
         Icons.Badge badge = entry == null ? Icons.badge(title, null, null) : Icons.badge(entry);
+        Symbols.Symbol symbol = entry == null ? null : Symbols.find(entry.iconSymbol);
         Bitmap picture = entry == null ? null : AttachmentStore.icon(context, entry.iconImage);
-        return new IconDrawable(badge, picture, size, ringColor, context.getResources().getDisplayMetrics().density);
+        return new IconDrawable(badge, symbol, picture, size, ringColor,
+                context.getResources().getDisplayMetrics().density);
     }
 
     @Override
@@ -91,6 +104,14 @@ final class IconDrawable extends Drawable {
         float cy = bounds.exactCenterY();
         if (picture != null) {
             canvas.drawPath(tile, image);
+        } else if (symbol != null) {
+            canvas.drawPath(tile, fill);
+            float grid = side * SYMBOL_SHARE;
+            canvas.save();
+            canvas.translate(cx - grid / 2, cy - grid / 2);
+            canvas.scale(grid / 24, grid / 24);
+            canvas.drawPath(symbol, stroke);
+            canvas.restore();
         } else {
             canvas.drawPath(tile, fill);
             // Start at about 42% of the side and shrink until the text fits inside the tile.
@@ -120,6 +141,7 @@ final class IconDrawable extends Drawable {
     public void setAlpha(int alpha) {
         fill.setAlpha(alpha);
         text.setAlpha(alpha);
+        stroke.setAlpha(alpha);
         image.setAlpha(alpha);
     }
 
@@ -127,6 +149,7 @@ final class IconDrawable extends Drawable {
     public void setColorFilter(ColorFilter filter) {
         fill.setColorFilter(filter);
         text.setColorFilter(filter);
+        stroke.setColorFilter(filter);
         image.setColorFilter(filter);
     }
 

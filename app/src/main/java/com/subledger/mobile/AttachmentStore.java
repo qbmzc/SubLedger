@@ -5,7 +5,11 @@ import android.content.Context;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.provider.OpenableColumns;
@@ -30,6 +34,7 @@ import java.util.UUID;
 final class AttachmentStore {
     private static final int MAX_EDGE = 2400;
     static final int ICON_EDGE = 256;
+    private static final int ICON_SOURCE_EDGE = 2048;
     private static final LruCache<String, Bitmap> THUMBNAILS = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
         @Override
         protected int sizeOf(String key, Bitmap value) {
@@ -58,7 +63,7 @@ final class AttachmentStore {
 
     /**
      * Copies a picked image or PDF into the incoming folder. Images are re-encoded as JPEG with the
-     * longest edge at most {@value #MAX_EDGE} px. Blocking; call off the main thread.
+     * longest edge at most {@value #MAX_EDGE} px, transparent parts on white. Blocking; call off the main thread.
      */
     static Attachment copyIn(Context context, Uri uri, String ownerId) throws IOException {
         ContentResolver resolver = context.getContentResolver();
@@ -105,6 +110,22 @@ final class AttachmentStore {
     }
 
     private static void copyImage(ContentResolver resolver, Uri uri, File target) throws IOException {
+        // JPEG keeps no alpha: transparent parts would turn black, so they go on white paper.
+        Bitmap bitmap = flatten(load(resolver, uri, MAX_EDGE), 0xFFFFFFFF);
+        try (OutputStream out = new FileOutputStream(target)) {
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)) {
+                throw new IOException("无法保存图片");
+            }
+        } finally {
+            bitmap.recycle();
+        }
+        if (target.length() > Attachment.MAX_BYTES) {
+            throw new IOException("文件超过 25 MB");
+        }
+    }
+
+    /** Decodes a picked image upright (EXIF rotation applied), with the longest edge at most {@code maxEdge} px. */
+    private static Bitmap load(ContentResolver resolver, Uri uri, int maxEdge) throws IOException {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         try (InputStream in = resolver.openInputStream(uri)) {
@@ -114,7 +135,7 @@ final class AttachmentStore {
             throw new IOException("不是图片");
         }
         BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inSampleSize = sampleSize(Math.max(bounds.outWidth, bounds.outHeight), MAX_EDGE);
+        options.inSampleSize = sampleSize(Math.max(bounds.outWidth, bounds.outHeight), maxEdge);
         Bitmap bitmap;
         try (InputStream in = resolver.openInputStream(uri)) {
             bitmap = BitmapFactory.decodeStream(in, null, options);
@@ -134,7 +155,7 @@ final class AttachmentStore {
         } catch (IOException ignored) {
             // Images without EXIF data are stored as decoded.
         }
-        float scale = Math.min(1f, MAX_EDGE / (float) Math.max(bitmap.getWidth(), bitmap.getHeight()));
+        float scale = Math.min(1f, maxEdge / (float) Math.max(bitmap.getWidth(), bitmap.getHeight()));
         if (scale < 1f || rotation != 0) {
             Matrix matrix = new Matrix();
             matrix.postScale(scale, scale);
@@ -145,36 +166,141 @@ final class AttachmentStore {
                 bitmap = scaled;
             }
         }
-        try (OutputStream out = new FileOutputStream(target)) {
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)) {
-                throw new IOException("无法保存图片");
-            }
-        } finally {
-            bitmap.recycle();
+        return bitmap;
+    }
+
+    /**
+     * Returns {@code bitmap} drawn over an opaque {@code background} (ARGB) when it may have
+     * transparent pixels, recycling the original; otherwise {@code bitmap} itself.
+     */
+    private static Bitmap flatten(Bitmap bitmap, int background) {
+        if (!bitmap.hasAlpha()) {
+            return bitmap;
         }
-        if (target.length() > Attachment.MAX_BYTES) {
-            throw new IOException("文件超过 25 MB");
+        Bitmap flat = Bitmap.createBitmap(bitmap.getWidth(), bitmap.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(flat);
+        canvas.drawColor(background);
+        canvas.drawBitmap(bitmap, 0, 0, null);
+        bitmap.recycle();
+        return flat;
+    }
+
+    /** A picked picture to crop into an icon, with hints for the background behind it. */
+    static final class IconSource {
+        final Bitmap bitmap;
+        /** True when part of the picture is see-through, as in most logo PNGs. */
+        final boolean transparent;
+        /** Average colour (RGB) of the outermost pixels, to fill around an opaque picture seamlessly. */
+        final int edge;
+        /**
+         * Background (RGB) to start with: the edge colour behind an opaque picture; behind a
+         * transparent one, white for dark content and black for light content.
+         */
+        final int background;
+
+        IconSource(Bitmap bitmap, boolean transparent, int edge, int background) {
+            this.bitmap = bitmap;
+            this.transparent = transparent;
+            this.edge = edge;
+            this.background = background;
         }
     }
 
     /**
-     * Copies a picked image into the incoming folder as a square {@value #ICON_EDGE} px JPEG,
-     * cropped around the centre. Returns the icon id. Blocking; call off the main thread.
+     * Decodes a picked image for {@link #saveIcon}, with the longest edge at most
+     * {@value #ICON_SOURCE_EDGE} px so a small logo in a screenshot keeps enough detail.
+     * Blocking; call off the main thread.
      */
-    static String copyIcon(Context context, Uri uri) throws IOException {
-        ContentResolver resolver = context.getContentResolver();
+    static IconSource iconSource(Context context, Uri uri) throws IOException {
+        Bitmap bitmap = load(context.getContentResolver(), uri, ICON_SOURCE_EDGE);
+        int side = 48;
+        Bitmap sample = Bitmap.createScaledBitmap(bitmap, side, side, true);
+        int[] pixels = new int[side * side];
+        sample.getPixels(pixels, 0, side, 0, 0, side, side);
+        if (sample != bitmap) {
+            sample.recycle();
+        }
+        int clear = 0;
+        double[] content = new double[4];
+        double[] border = new double[4];
+        for (int y = 0; y < side; y++) {
+            for (int x = 0; x < side; x++) {
+                int pixel = pixels[y * side + x];
+                if ((pixel >>> 24) < 0xF0) {
+                    clear++;
+                }
+                add(content, pixel);
+                if (x == 0 || y == 0 || x == side - 1 || y == side - 1) {
+                    add(border, pixel);
+                }
+            }
+        }
+        // A few soft edge pixels do not make a picture transparent.
+        boolean transparent = clear > pixels.length / 100;
+        int edge = average(border, 0xFFFFFF);
+        int background = edge;
+        if (transparent) {
+            boolean darkContent = new Icons.Badge("", average(content, 0)).textColor() == 0xFFFFFF;
+            background = darkContent ? 0xFFFFFF : 0x000000;
+        }
+        return new IconSource(bitmap, transparent, edge, background);
+    }
+
+    /** Adds an ARGB pixel to an alpha-weighted RGB sum {r, g, b, weight}. */
+    private static void add(double[] sum, int pixel) {
+        double weight = (pixel >>> 24) / 255.0;
+        sum[0] += weight * ((pixel >> 16) & 0xFF);
+        sum[1] += weight * ((pixel >> 8) & 0xFF);
+        sum[2] += weight * (pixel & 0xFF);
+        sum[3] += weight;
+    }
+
+    private static int average(double[] sum, int fallback) {
+        if (sum[3] < 0.5) {
+            return fallback;
+        }
+        return (int) Math.round(sum[0] / sum[3]) << 16 | (int) Math.round(sum[1] / sum[3]) << 8
+                | (int) Math.round(sum[2] / sum[3]);
+    }
+
+    /**
+     * Writes the square {@code region} of {@code source} (in source pixels; it may reach past the
+     * picture, where {@code background} shows, as it does through transparent pixels) as a
+     * {@value #ICON_EDGE} px JPEG in the incoming folder. Returns the icon id. Blocking; call off
+     * the main thread.
+     */
+    static String saveIcon(Context context, Bitmap source, RectF region, int background) throws IOException {
         String id = UUID.randomUUID().toString();
         File target = incomingIcon(context, id);
+        Bitmap icon = Bitmap.createBitmap(ICON_EDGE, ICON_EDGE, Bitmap.Config.ARGB_8888);
         try {
-            copyImage(resolver, uri, target);
-            Bitmap full = BitmapFactory.decodeFile(target.getPath());
-            if (full == null) {
-                throw new IOException("无法读取图片");
+            Canvas canvas = new Canvas(icon);
+            canvas.drawColor(0xFF000000 | background);
+            float scale = ICON_EDGE / region.width();
+            RectF inside = new RectF(region);
+            Rect visible = new Rect();
+            if (inside.intersect(0, 0, source.getWidth(), source.getHeight())) {
+                inside.roundOut(visible);
             }
-            int edge = Math.min(full.getWidth(), full.getHeight());
-            Bitmap square = Bitmap.createBitmap(full, (full.getWidth() - edge) / 2, (full.getHeight() - edge) / 2,
-                    edge, edge);
-            Bitmap icon = Bitmap.createScaledBitmap(square, Math.min(edge, ICON_EDGE), Math.min(edge, ICON_EDGE), true);
+            if (visible.intersect(0, 0, source.getWidth(), source.getHeight())) {
+                Bitmap part = Bitmap.createBitmap(source, visible.left, visible.top, visible.width(), visible.height());
+                // One bilinear step from far above the target size aliases; halve big parts first.
+                float shrink = scale;
+                while (shrink < 0.5f && part.getWidth() > 1 && part.getHeight() > 1) {
+                    Bitmap half = Bitmap.createScaledBitmap(part, part.getWidth() / 2, part.getHeight() / 2, true);
+                    if (part != source) {
+                        part.recycle();
+                    }
+                    part = half;
+                    shrink *= 2;
+                }
+                RectF dest = new RectF((visible.left - region.left) * scale, (visible.top - region.top) * scale,
+                        (visible.right - region.left) * scale, (visible.bottom - region.top) * scale);
+                canvas.drawBitmap(part, null, dest, new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
+                if (part != source) {
+                    part.recycle();
+                }
+            }
             try (OutputStream out = new FileOutputStream(target)) {
                 if (!icon.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
                     throw new IOException("无法保存图片");
@@ -184,6 +310,8 @@ final class AttachmentStore {
         } catch (IOException | RuntimeException ex) {
             target.delete();
             throw ex instanceof IOException ? (IOException) ex : new IOException(ex);
+        } finally {
+            icon.recycle();
         }
     }
 

@@ -3,6 +3,7 @@ package com.subledger.mobile;
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.RectF;
 import android.graphics.drawable.InsetDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -937,7 +938,8 @@ public final class MainActivity extends LedgerActivity {
                 selectedDate[0].toString(), Boolean.toString(trial.isChecked()), fieldValue(days),
                 fieldValue(category), fieldValue(payment), Integer.toString(walletChoice.getSelectedItemPosition()),
                 fieldValue(costAmount), fieldValue(costCode), fieldValue(split), fieldValue(note),
-                String.valueOf(icon.text), String.valueOf(icon.color), String.valueOf(icon.image));
+                String.valueOf(icon.text), String.valueOf(icon.color), String.valueOf(icon.shownSymbol()),
+                String.valueOf(icon.shownImage()));
         String initial = state.get();
         sheet.unsaved(() -> !state.get().equals(initial));
         sheet.leading("取消", sheet::cancel);
@@ -1037,7 +1039,8 @@ public final class MainActivity extends LedgerActivity {
             b.note = fieldValue(note);
             b.iconText = icon.text;
             b.iconColor = icon.color;
-            b.iconImage = icon.image;
+            b.iconSymbol = icon.shownSymbol();
+            b.iconImage = icon.shownImage();
             if (entry != null && (entry.amount.compareTo(value) != 0 || !entry.currency.equals(code))) {
                 b.prices.add(new Subscription.PricePoint(LocalDate.now(), entry.amount, entry.currency));
                 while (b.prices.size() > Subscription.MAX_PRICES) {
@@ -1051,8 +1054,8 @@ public final class MainActivity extends LedgerActivity {
                 toast("请检查金额和实际成本的小数位、日期和提醒天数（0–90）");
                 return false;
             }
-            if (icon.image != null && icon.image.equals(icon.picked)) {
-                if (!AttachmentStore.moveIcon(this, icon.image)) {
+            if (updated.iconImage != null && updated.iconImage.equals(icon.picked)) {
+                if (!AttachmentStore.moveIcon(this, updated.iconImage)) {
                     toast("无法保存图标图片，请重新选择");
                     return false;
                 }
@@ -1085,8 +1088,12 @@ public final class MainActivity extends LedgerActivity {
 
     /** Icon settings being edited in the subscription editor. */
     private final class IconChoice {
+        static final int TEXT = 0, SYMBOL = 1, PICTURE = 2;
+        /** Which kind of icon the user chose; the other fields keep their values while switching. */
+        int mode;
         String text;
         Integer color;
+        String symbol;
         String image;
         /** Picture picked in this editor and still in the incoming folder. */
         String picked;
@@ -1095,26 +1102,48 @@ public final class MainActivity extends LedgerActivity {
             if (entry != null) {
                 text = entry.iconText;
                 color = entry.iconColor;
+                symbol = entry.iconSymbol;
                 image = entry.iconImage;
             }
+            mode = image != null ? PICTURE : symbol != null ? SYMBOL : TEXT;
+        }
+
+        /** The picture to save, or null. */
+        String shownImage() {
+            return mode == PICTURE ? image : null;
+        }
+
+        /** The symbol to save, or null; also kept in picture mode until a picture is chosen. */
+        String shownSymbol() {
+            return mode == TEXT || shownImage() != null ? null : symbol;
         }
 
         IconDrawable drawable(String title, int size) {
-            return new IconDrawable(Icons.badge(title.isEmpty() ? "?" : title, text, color),
-                    AttachmentStore.icon(MainActivity.this, image), dp(size), colors.line, dp(1));
+            return new IconDrawable(badge(title), Symbols.find(shownSymbol()),
+                    AttachmentStore.icon(MainActivity.this, shownImage()), dp(size), colors.line, dp(1));
+        }
+
+        Icons.Badge badge(String title) {
+            return Icons.badge(title.isEmpty() ? "?" : title, text, color);
         }
 
         void setImage(String id) {
             discardPicked();
             picked = id;
             image = id;
+            mode = PICTURE;
         }
 
-        void removeImage() {
+        void reset() {
             discardPicked();
+            text = null;
+            color = null;
+            symbol = null;
             image = null;
+            mode = TEXT;
         }
 
+        /** Deletes the picture picked in this editor unless it is the one being saved. */
         void discardPicked() {
             if (picked != null) {
                 if (picked.equals(image)) {
@@ -1126,38 +1155,69 @@ public final class MainActivity extends LedgerActivity {
         }
     }
 
+    private static final String[] ICON_KINDS = {"文字", "图标", "图片"};
+
     /** Edits {@code icon} in place; {@code changed} refreshes the editor's preview. */
     private void iconDialog(IconChoice icon, String title, Runnable changed) {
-        Sheet sheet = sheet("图标").detents(0.7f, 1f);
+        Sheet sheet = sheet("图标").detents(0.75f, 1f);
         LinearLayout body = sheet.body;
         ImageView preview = new ImageView(this);
         preview.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(dp(84), dp(84));
         previewParams.gravity = Gravity.CENTER_HORIZONTAL;
         body.addView(preview, previewParams);
-        LinearLayout pictureRow = row();
-        LinearLayout swatches = column();
+        gap(body, 16);
+        Runnable[] update = new Runnable[1];
+        Segmented kind = segmented(ICON_KINDS, icon.mode, index -> {
+            icon.mode = index;
+            update[0].run();
+        });
+        body.addView(kind, new LinearLayout.LayoutParams(-1, dp(42)));
+
+        LinearLayout textPanel = column();
         Icons.Preset preset = Icons.preset(title);
         String autoText = preset != null ? preset.text : Icons.initial(title.isEmpty() ? "?" : title);
         EditText text = input("留空使用「" + autoText + "」", icon.text == null ? "" : icon.text,
                 InputType.TYPE_CLASS_TEXT, Icons.MAX_TEXT);
+        addField(textPanel, "图标文字（最多 " + Icons.MAX_TEXT + " 个字符）", text);
+        body.addView(textPanel);
+
+        LinearLayout symbolPanel = column();
+        gap(symbolPanel, 12);
+        LinearLayout symbols = column();
+        symbolPanel.addView(symbols);
+        body.addView(symbolPanel);
+
+        LinearLayout picturePanel = column();
+        gap(picturePanel, 16);
+        TextView choosePicture = action("", colors.card, colors.accent, () -> pickIcon(icon, title, update[0]));
+        picturePanel.addView(choosePicture, new LinearLayout.LayoutParams(-1, dp(48)));
+        hint(picturePanel, "从相册或文件中选择。选好后可以拖动、缩放，决定图标显示图片的哪一部分；透明处和留白处可选背景色。");
+        body.addView(picturePanel);
+
+        LinearLayout colorPanel = column();
+        gap(colorPanel, 16);
+        colorPanel.addView(label("颜色", 13, colors.muted, true));
+        gap(colorPanel, 6);
+        LinearLayout swatches = column();
+        colorPanel.addView(swatches);
         EditText hex = input("例如 #D97757", icon.color == null ? "" : Icons.formatColor(icon.color),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS, 7);
+        addField(colorPanel, "自定义颜色（选填）", hex);
+        body.addView(colorPanel);
 
-        Runnable[] update = new Runnable[1];
         update[0] = () -> {
             preview.setImageDrawable(icon.drawable(title, 84));
-            pictureRow.removeAllViews();
-            pictureRow.addView(action(icon.image == null ? "从相册选图" : "换一张图片", colors.card, colors.accent,
-                    () -> pickIcon(icon, update[0])), new LinearLayout.LayoutParams(0, dp(48), 1f));
-            if (icon.image != null) {
-                LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
-                removeParams.setMarginStart(dp(8));
-                pictureRow.addView(action("移除图片", colors.card, colors.amber, () -> {
-                    icon.removeImage();
-                    update[0].run();
-                }), removeParams);
-            }
+            textPanel.setVisibility(icon.mode == IconChoice.TEXT ? View.VISIBLE : View.GONE);
+            symbolPanel.setVisibility(icon.mode == IconChoice.SYMBOL ? View.VISIBLE : View.GONE);
+            picturePanel.setVisibility(icon.mode == IconChoice.PICTURE ? View.VISIBLE : View.GONE);
+            colorPanel.setVisibility(icon.mode == IconChoice.PICTURE ? View.GONE : View.VISIBLE);
+            choosePicture.setText(icon.image == null ? "选择图片" : "换一张图片");
+            kind.select(icon.mode, false);
+            renderSymbols(symbols, icon, symbol -> {
+                icon.symbol = symbol;
+                update[0].run();
+            });
             renderSwatches(swatches, icon, color -> {
                 icon.color = color;
                 hex.setText(color == null ? "" : Icons.formatColor(color));
@@ -1165,16 +1225,6 @@ public final class MainActivity extends LedgerActivity {
             });
             changed.run();
         };
-
-        gap(body, 16);
-        body.addView(pictureRow);
-        hint(body, "设置图片后显示图片，移除后显示下面的文字图标。");
-        addField(body, "图标文字（最多 " + Icons.MAX_TEXT + " 个字符）", text);
-        gap(body, 12);
-        body.addView(label("颜色", 13, colors.muted, true));
-        gap(body, 6);
-        body.addView(swatches);
-        addField(body, "自定义颜色（选填）", hex);
         text.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
             public void onTextChanged(CharSequence value, int start, int before, int count) {
@@ -1196,14 +1246,31 @@ public final class MainActivity extends LedgerActivity {
         });
         update[0].run();
         sheet.leading("恢复默认", () -> {
-            icon.text = null;
-            icon.color = null;
-            icon.removeImage();
+            icon.reset();
             changed.run();
             sheet.dismiss();
         });
         sheet.trailing("完成", () -> true);
         sheet.show();
+    }
+
+    private interface SymbolSelection {
+        void select(String key);
+    }
+
+    /** The built-in symbols in rows of six; the selected one is tinted. */
+    private void renderSymbols(LinearLayout grid, IconChoice icon, SymbolSelection selection) {
+        List<View> cells = new ArrayList<>();
+        for (Symbols.Symbol symbol : Symbols.ALL) {
+            boolean selected = symbol.key.equals(icon.symbol);
+            View tile = new View(this);
+            tile.setBackground(new Squircle(selected ? colors.tint : colors.card, dp(12))
+                    .stroke(selected ? colors.accent : colors.line, selected ? dp(2) : dp(1)));
+            tile.setForeground(new InsetDrawable(new Glyph(symbol, selected ? colors.accent : colors.ink, dp(24)), dp(7)));
+            tile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            cells.add(swatchCell(tile, symbol.label + (selected ? "，已选择" : ""), () -> selection.select(symbol.key)));
+        }
+        swatchRows(grid, cells, 52);
     }
 
     private interface ColorSelection {
@@ -1212,53 +1279,72 @@ public final class MainActivity extends LedgerActivity {
 
     /** Colour tiles in rows of six, starting with "自动"; the selected one is outlined. */
     private void renderSwatches(LinearLayout grid, IconChoice icon, ColorSelection selection) {
+        List<View> cells = new ArrayList<>();
+        for (int i = -1; i < Icons.SWATCHES.length; i++) {
+            Integer color = i < 0 ? null : Integer.valueOf(Icons.SWATCHES[i]);
+            boolean selected = color == null ? icon.color == null : color.equals(icon.color);
+            cells.add(colorCell(color, color == null ? "自动颜色" : Icons.formatColor(color), selected,
+                    () -> selection.select(color)));
+        }
+        swatchRows(grid, cells, 48);
+    }
+
+    /** A colour tile; {@code color} null is the "自动" tile. The selected one is outlined and checked. */
+    private View colorCell(Integer color, String description, boolean selected, Runnable select) {
+        Squircle dot = new Squircle(color == null ? colors.card : 0xFF000000 | color, dp(12))
+                .stroke(selected ? colors.accent : colors.line, selected ? dp(3) : dp(1));
+        TextView swatch = new TextView(this);
+        swatch.setBackground(dot);
+        swatch.setGravity(Gravity.CENTER);
+        if (color == null) {
+            swatch.setText("自动");
+            swatch.setTextSize(11);
+            swatch.setTextColor(colors.ink);
+        } else if (selected) {
+            // The ring alone vanishes on swatches close to the accent; the check always reads.
+            int mark = 0xFF000000 | new Icons.Badge("", color).textColor();
+            swatch.setForeground(new InsetDrawable(new Glyph(Glyph.CHECK, mark, dp(20)), dp(9)));
+        }
+        swatch.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return swatchCell(swatch, description + (selected ? "，已选择" : ""), select);
+    }
+
+    /** Wraps a 38 dp tile in an equal-width cell that is the whole tap target. */
+    private View swatchCell(View tile, String description, Runnable select) {
+        LinearLayout cell = row();
+        cell.setGravity(Gravity.CENTER);
+        cell.setContentDescription(description);
+        cell.setOnClickListener(view -> select.run());
+        Motion.pressable(cell, 0.9f);
+        cell.addView(tile, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        return cell;
+    }
+
+    /** Lays cells out in rows of six equal columns, so narrow sheets keep six per row. */
+    private void swatchRows(LinearLayout grid, List<View> cells, int rowHeight) {
         grid.removeAllViews();
         int perRow = 6;
         LinearLayout line = null;
-        int total = Icons.SWATCHES.length + 1;
-        for (int i = -1; i < Icons.SWATCHES.length; i++) {
-            if ((i + 1) % perRow == 0) {
+        for (int i = 0; i < cells.size(); i++) {
+            if (i % perRow == 0) {
                 line = row();
-                grid.addView(line, new LinearLayout.LayoutParams(-1, dp(48)));
+                grid.addView(line, new LinearLayout.LayoutParams(-1, dp(rowHeight)));
             }
-            Integer color = i < 0 ? null : Integer.valueOf(Icons.SWATCHES[i]);
-            boolean selected = color == null ? icon.color == null : color.equals(icon.color);
-            Squircle dot = new Squircle(color == null ? colors.card : 0xFF000000 | color, dp(12))
-                    .stroke(selected ? colors.accent : colors.line, selected ? dp(3) : dp(1));
-            TextView swatch = new TextView(this);
-            swatch.setBackground(dot);
-            swatch.setGravity(Gravity.CENTER);
-            if (color == null) {
-                swatch.setText("自动");
-                swatch.setTextSize(11);
-                swatch.setTextColor(colors.ink);
-            } else if (selected) {
-                // The ring alone vanishes on swatches close to the accent; the check always reads.
-                int mark = 0xFF000000 | new Icons.Badge("", color).textColor();
-                swatch.setForeground(new InsetDrawable(new Glyph(Glyph.CHECK, mark, dp(20)), dp(9)));
-            }
-            swatch.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            // Equal cells keep six tiles per row on narrow sheets; the whole cell is the tap target.
-            LinearLayout cell = row();
-            cell.setGravity(Gravity.CENTER);
-            cell.setContentDescription((color == null ? "自动颜色" : Icons.formatColor(color))
-                    + (selected ? "，已选择" : ""));
-            cell.setOnClickListener(view -> selection.select(color));
-            Motion.pressable(cell, 0.9f);
-            cell.addView(swatch, new LinearLayout.LayoutParams(dp(38), dp(38)));
-            line.addView(cell, new LinearLayout.LayoutParams(0, -1, 1f));
+            line.addView(cells.get(i), new LinearLayout.LayoutParams(0, -1, 1f));
         }
-        for (int i = total % perRow; i > 0 && i < perRow; i++) {
+        for (int i = cells.size() % perRow; i > 0 && i < perRow; i++) {
             line.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1f));
         }
     }
 
-    /** Icon whose picture is being picked, and what to refresh afterwards; null when idle. */
+    /** Icon whose picture is being picked, its subscription's name, and what to refresh afterwards; null when idle. */
     private IconChoice pickingIcon;
+    private String pickingTitle;
     private Runnable pickedIcon;
 
-    private void pickIcon(IconChoice icon, Runnable after) {
+    private void pickIcon(IconChoice icon, String title, Runnable after) {
         pickingIcon = icon;
+        pickingTitle = title;
         pickedIcon = after;
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_ICON);
@@ -1266,8 +1352,10 @@ public final class MainActivity extends LedgerActivity {
 
     private void finishPickingIcon(android.net.Uri uri) {
         IconChoice icon = pickingIcon;
+        String title = pickingTitle;
         Runnable after = pickedIcon;
         pickingIcon = null;
+        pickingTitle = null;
         pickedIcon = null;
         if (icon == null) {
             // The editor was closed (e.g. the activity was recreated) while picking.
@@ -1275,24 +1363,102 @@ public final class MainActivity extends LedgerActivity {
             return;
         }
         new Thread(() -> {
-            String id;
+            AttachmentStore.IconSource source;
             try {
-                id = AttachmentStore.copyIcon(this, uri);
-            } catch (IOException ex) {
-                id = null;
+                source = AttachmentStore.iconSource(this, uri);
+            } catch (IOException | RuntimeException ex) {
+                // Includes running out of memory decoding a huge picture.
+                source = null;
             }
-            String picked = id;
+            AttachmentStore.IconSource loaded = source;
             runOnUiThread(() -> {
-                if (picked == null) {
+                if (loaded == null) {
                     toast("无法读取这张图片");
-                } else if (isFinishing() || isDestroyed()) {
-                    AttachmentStore.discardIcon(this, picked);
-                } else {
-                    icon.setImage(picked);
-                    after.run();
+                } else if (!isFinishing() && !isDestroyed()) {
+                    cropIcon(icon, loaded, title, after);
                 }
             });
         }, "icon-import").start();
+    }
+
+    /** Frames a picked picture; "完成" stores the framed square as the icon picture. */
+    private void cropIcon(IconChoice icon, AttachmentStore.IconSource source, String title, Runnable after) {
+        Sheet sheet = sheet("调整图片").detents(1f);
+        LinearLayout body = sheet.body;
+        int[] background = {source.background};
+        CropView crop = new CropView(this, colors, source.bitmap, source.transparent, background[0]);
+        body.addView(crop, new LinearLayout.LayoutParams(-1, -2));
+        hint(body, "拖动移动图片，双指缩放，双击在填满和完整显示之间切换。");
+        gap(body, 12);
+        LinearLayout zoom = row();
+        zoom.addView(action("填满", colors.card, colors.accent, crop::fill),
+                new LinearLayout.LayoutParams(0, dp(48), 1f));
+        LinearLayout.LayoutParams wholeParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        wholeParams.setMarginStart(dp(8));
+        zoom.addView(action("完整显示", colors.card, colors.accent, crop::whole), wholeParams);
+        body.addView(zoom);
+        gap(body, 16);
+        body.addView(label("背景", 13, colors.muted, true));
+        gap(body, 6);
+        LinearLayout swatches = column();
+        body.addView(swatches);
+        hint(body, "显示在图片的透明处和留白处。");
+
+        List<Integer> choices = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        if (!source.transparent) {
+            choices.add(source.edge);
+            names.add("图片边缘的颜色");
+        }
+        int[] fixed = {0xFFFFFF, 0x000000, icon.badge(title).color};
+        String[] fixedNames = {"白色", "黑色", "图标颜色"};
+        for (int i = 0; i < fixed.length; i++) {
+            if (!choices.contains(fixed[i])) {
+                choices.add(fixed[i]);
+                names.add(fixedNames[i]);
+            }
+        }
+        Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            List<View> cells = new ArrayList<>();
+            for (int i = 0; i < choices.size(); i++) {
+                int color = choices.get(i);
+                cells.add(colorCell(color, names.get(i), color == background[0], () -> {
+                    background[0] = color;
+                    crop.setFill(color);
+                    render[0].run();
+                }));
+            }
+            swatchRows(swatches, cells, 48);
+        };
+        render[0].run();
+
+        sheet.leading("取消", sheet::dismiss);
+        sheet.trailing("完成", () -> {
+            RectF region = crop.region();
+            int fill = background[0];
+            new Thread(() -> {
+                String id;
+                try {
+                    id = AttachmentStore.saveIcon(this, source.bitmap, region, fill);
+                } catch (IOException | RuntimeException ex) {
+                    id = null;
+                }
+                String saved = id;
+                runOnUiThread(() -> {
+                    if (saved == null) {
+                        toast("无法保存图标图片，请重新选择");
+                    } else if (isFinishing() || isDestroyed()) {
+                        AttachmentStore.discardIcon(this, saved);
+                    } else {
+                        icon.setImage(saved);
+                        after.run();
+                    }
+                });
+            }, "icon-save").start();
+            return true;
+        });
+        sheet.show();
     }
 
     private static boolean validCurrency(String code) {
@@ -1343,6 +1509,7 @@ public final class MainActivity extends LedgerActivity {
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             if (requestCode == PICK_ICON) {
                 pickingIcon = null;
+                pickingTitle = null;
                 pickedIcon = null;
             }
             return;

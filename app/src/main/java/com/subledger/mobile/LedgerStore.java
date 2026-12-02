@@ -21,14 +21,15 @@ import java.util.Set;
  * metadata (the files travel in the ZIP backup, see {@link BackupZip}); 5 added subscription icons;
  * 6 keeps invoices per billing period (files of older versions that were attached to a subscription
  * move to the payment of the month they were added in, see {@link Ledger#regroupAttachments});
- * 7 added the DAILY and HALF_YEARLY cycles and the optional {@code every} multiplier (absent = 1).
+ * 7 added the DAILY and HALF_YEARLY cycles and the optional {@code every} multiplier (absent = 1);
+ * 8 added the optional {@code iconSymbol} (a {@link Symbols} key; unknown keys decode as none).
  * Older versions still decode.
  */
 final class LedgerStore {
     private static final String PREFS = "ledger";
     private static final String KEY = "subscriptions";
     private static final String REVISION = "revision";
-    static final int VERSION = 7;
+    static final int VERSION = 8;
     private final SharedPreferences prefs;
 
     LedgerStore(Context context) {
@@ -108,6 +109,9 @@ final class LedgerStore {
             }
             if (entry.iconColor != null) {
                 row.put("iconColor", Icons.formatColor(entry.iconColor));
+            }
+            if (entry.iconSymbol != null) {
+                row.put("iconSymbol", entry.iconSymbol);
             }
             if (entry.iconImage != null) {
                 row.put("iconImage", entry.iconImage);
@@ -231,6 +235,10 @@ final class LedgerStore {
                     }
                 }
                 b.iconImage = row.has("iconImage") ? row.getString("iconImage") : null;
+            }
+            if (version >= 8 && row.has("iconSymbol")) {
+                Symbols.Symbol symbol = Symbols.find(row.getString("iconSymbol"));
+                b.iconSymbol = symbol == null ? null : symbol.key;
             }
             Subscription entry = b.build();
             if (!ids.add(entry.id)) {

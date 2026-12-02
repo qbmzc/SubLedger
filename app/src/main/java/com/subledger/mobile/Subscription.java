@@ -121,10 +121,13 @@ final class Subscription {
     final LocalDate recordedThrough;
     /**
      * Icon overrides, each null when automatic (see {@link Icons#badge}): badge text, badge colour
-     * as RGB, and the id of a square picture stored as {@code <id>.jpg} next to the attachments.
+     * as RGB, a built-in {@link Symbols} key shown instead of the text, and the id of a square
+     * picture stored as {@code <id>.jpg} next to the attachments. A picture wins over the symbol,
+     * and the symbol over the text.
      */
     final String iconText;
     final Integer iconColor;
+    final String iconSymbol;
     final String iconImage;
 
     private Subscription(Builder b) {
@@ -137,6 +140,9 @@ final class Subscription {
         }
         if (b.iconColor != null && (b.iconColor < 0 || b.iconColor > 0xFFFFFF)) {
             throw new IllegalArgumentException("图标颜色无效");
+        }
+        if (b.iconSymbol != null && Symbols.find(b.iconSymbol) == null) {
+            throw new IllegalArgumentException("图标无效");
         }
         if (b.title.trim().isEmpty() || b.title.length() > 100 || b.payment.length() > 120
                 || b.note.length() > 500 || b.category.length() > 30
@@ -184,6 +190,7 @@ final class Subscription {
         recordedThrough = b.recordedThrough;
         iconText = Icons.validText(b.iconText);
         iconColor = b.iconColor;
+        iconSymbol = b.iconSymbol;
         iconImage = b.iconImage == null ? null : b.iconImage.toLowerCase(Locale.ROOT);
     }
 
@@ -206,6 +213,7 @@ final class Subscription {
         LocalDate recordedThrough;
         String iconText;
         Integer iconColor;
+        String iconSymbol;
         String iconImage;
 
         Subscription build() {
@@ -236,6 +244,7 @@ final class Subscription {
         b.recordedThrough = recordedThrough;
         b.iconText = iconText;
         b.iconColor = iconColor;
+        b.iconSymbol = iconSymbol;
         b.iconImage = iconImage;
         return b;
     }
@@ -254,7 +263,7 @@ final class Subscription {
         return code;
     }
 
-    /** File name of the icon picture, or null when the subscription uses a text badge. */
+    /** File name of the icon picture, or null when the subscription uses a badge. */
     String iconFile() {
         return iconImage == null ? null : iconImage + ".jpg";
     }
