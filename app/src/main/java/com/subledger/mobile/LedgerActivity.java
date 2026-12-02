@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -25,6 +26,7 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -186,6 +188,7 @@ abstract class LedgerActivity extends Activity {
 
     static final int PICK_ATTACHMENTS = 40;
     static final int EXPORT_MONTH = 41;
+    static final int CAPTURE_ATTACHMENT = 42;
     /** Month being exported while the save dialog is open; survives activity recreation. */
     private String pendingExport;
     /** Owner whose attachments are being picked; survives activity recreation. */
@@ -414,7 +417,7 @@ abstract class LedgerActivity extends Activity {
                 tiles.addView(tile(attachment), tileParams());
             }
             if (list.size() < Ledger.MAX_ATTACHMENTS_PER_OWNER) {
-                TextView add = action("添加", colors.line, colors.accent, () -> pickAttachments(ownerId, this));
+                TextView add = action("添加", colors.line, colors.accent, () -> addAttachment(ownerId, this));
                 add.setCompoundDrawablesRelativeWithIntrinsicBounds(null,
                         new Glyph(Glyph.PLUS, colors.accent, dp(22)), null, null);
                 add.setTextSize(12);
@@ -583,6 +586,46 @@ abstract class LedgerActivity extends Activity {
     }
 
     /** Opens the system picker for images and PDFs to attach to {@code ownerId}. */
+    /** Asks how to add files to {@code ownerId}: take a photo now, or pick images and PDFs. */
+    void addAttachment(String ownerId, AttachmentStrip strip) {
+        menu("添加票据", new String[]{"拍照", "从相册或文件选择"}, new Runnable[]{
+                () -> {
+                    pendingOwner = ownerId;
+                    pendingStrip = strip;
+                    if (!capture(CAPTURE_ATTACHMENT)) {
+                        pendingOwner = null;
+                        pendingStrip = null;
+                    }
+                },
+                () -> pickAttachments(ownerId, strip)}, -1);
+    }
+
+    /**
+     * Opens the camera app to take one photo into {@link CaptureProvider}; the result comes back to
+     * {@code requestCode} (check it with {@link #captured}). False when there is no camera app.
+     */
+    boolean capture(int requestCode) {
+        CaptureProvider.file(this).delete();
+        Uri uri = CaptureProvider.uri();
+        Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // The grant travels with the clip data, not with the extra.
+        intent.setClipData(ClipData.newRawUri("", uri));
+        try {
+            startActivityForResult(intent, requestCode);
+            return true;
+        } catch (ActivityNotFoundException ex) {
+            toast("没有找到相机应用");
+            return false;
+        }
+    }
+
+    /** True when the camera app returned a photo for {@link #capture}. */
+    boolean captured(int resultCode) {
+        java.io.File photo = CaptureProvider.file(this);
+        return resultCode == RESULT_OK && photo.isFile() && photo.length() > 0;
+    }
+
     void pickAttachments(String ownerId, AttachmentStrip strip) {
         pendingOwner = ownerId;
         pendingStrip = strip;
@@ -603,6 +646,16 @@ abstract class LedgerActivity extends Activity {
             pendingExport = null;
             return;
         }
+        if (requestCode == CAPTURE_ATTACHMENT) {
+            String owner = pendingOwner;
+            AttachmentStrip strip = pendingStrip;
+            pendingOwner = null;
+            pendingStrip = null;
+            if (owner != null && captured(resultCode)) {
+                attachFiles(java.util.Collections.singletonList(CaptureProvider.uri()), owner, strip);
+            }
+            return;
+        }
         if (requestCode != PICK_ATTACHMENTS) {
             return;
         }
@@ -621,6 +674,14 @@ abstract class LedgerActivity extends Activity {
         if (uris.isEmpty() && data.getData() != null) {
             uris.add(data.getData());
         }
+        attachFiles(uris, owner, strip);
+    }
+
+    /**
+     * Copies images or PDFs in on a background thread and attaches them to {@code owner};
+     * {@code strip} (may be null) shows them afterwards.
+     */
+    void attachFiles(List<Uri> uris, String owner, AttachmentStrip strip) {
         toast("正在添加附件…");
         new Thread(() -> {
             List<Attachment> added = new ArrayList<>();
@@ -653,6 +714,107 @@ abstract class LedgerActivity extends Activity {
         if (!isFinishing() && !isDestroyed()) {
             onLedgerChanged();
         }
+    }
+
+    /**
+     * The 补记扣款 sheet: a hand-entered charge, which never changes a wallet balance.
+     * {@code prefill} (null for the subscription's price) and {@code date} fill the form; {@code note}
+     * (may be null) is shown under the amount; {@code saved} runs after the payment is stored.
+     */
+    void backfillSheet(List<Subscription> choices, int selected, LocalDate when, BigDecimal prefill, String note,
+                       java.util.function.Consumer<Payment> saved) {
+        String[] names = new String[choices.size()];
+        for (int i = 0; i < choices.size(); i++) {
+            names[i] = choices.get(i).title;
+        }
+        Sheet sheet = sheet("补记扣款").detents(0.62f, 1f).expanded();
+        LinearLayout fields = sheet.body;
+        Spinner subscription = options(names, selected);
+        addField(fields, "订阅", subscription);
+        LocalDate[] date = {when};
+        TextView dateButton = pickerField(date[0].toString());
+        dateButton.setOnClickListener(view -> chooseDate(date[0], picked -> {
+            date[0] = picked;
+            dateButton.setText(picked.toString());
+        }));
+        addField(fields, "扣款日期", dateButton);
+        EditText amount = input("账单金额", (prefill != null ? prefill : choices.get(selected).amount).toPlainString(),
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 20);
+        addField(fields, "账单金额", amount);
+        TextView billCurrency = label("", 12, colors.muted, false);
+        billCurrency.setPadding(dp(4), dp(4), dp(4), 0);
+        fields.addView(billCurrency);
+        if (note != null) {
+            TextView noteView = label(note, 12, colors.amber, false);
+            noteView.setPadding(dp(4), dp(4), dp(4), 0);
+            fields.addView(noteView);
+        }
+        LinearLayout costRow = row();
+        EditText cost = input("留空则自动计算", "",
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 20);
+        costRow.addView(cost, new LinearLayout.LayoutParams(0, -2, 1f));
+        EditText costCode = input("币种", rateStore().load().base,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS, 3);
+        LinearLayout.LayoutParams codeParams = new LinearLayout.LayoutParams(dp(96), -2);
+        codeParams.setMarginStart(dp(8));
+        costRow.addView(costCode, codeParams);
+        addField(fields, "实际花费（选填）", costRow);
+        hint(fields, "补记不会改动余额账户。留空时按订阅的实际成本或当前汇率计算。");
+        // The amount field shows the price of this subscription until another one is chosen.
+        int[] shown = {selected};
+        subscription.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (position != shown[0]) {
+                    amount.setText(choices.get(position).amount.toPlainString());
+                    shown[0] = position;
+                }
+                billCurrency.setText("币种 " + choices.get(position).currency);
+            }
+
+            @Override
+            public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+
+        sheet.leading("取消", sheet::cancel);
+        sheet.trailing("保存", () -> {
+            Subscription entry = choices.get(subscription.getSelectedItemPosition());
+            BigDecimal bill = parseAmount(fieldValue(amount));
+            if (bill == null) {
+                amount.setError("请输入有效金额");
+                return false;
+            }
+            Payment payment;
+            try {
+                BigDecimal costValue;
+                String costCurrency;
+                if (fieldValue(cost).isEmpty()) {
+                    Subscription.Builder priced = entry.toBuilder();
+                    priced.amount = bill;
+                    Ledger.Money real = ledgerStore().load().costForManualPayment(priced.build(), rateStore().load());
+                    costValue = real.amount;
+                    costCurrency = real.currency;
+                } else {
+                    costValue = parseAmount(fieldValue(cost));
+                    costCurrency = fieldValue(costCode).toUpperCase(Locale.ROOT);
+                    if (costValue == null) {
+                        cost.setError("请输入有效金额，或留空");
+                        return false;
+                    }
+                }
+                payment = new Payment(java.util.UUID.randomUUID().toString(), entry.id, entry.title, date[0],
+                        bill, entry.currency, costValue, costCurrency, entry.splitWays, null, false);
+            } catch (IllegalArgumentException ex) {
+                toast("请检查金额的小数位和币种");
+                return false;
+            }
+            if (!commit(() -> ledgerStore().load().addPayment(payment))) {
+                return false;
+            }
+            saved.accept(payment);
+            return true;
+        });
+        sheet.show();
     }
 
     /** Parses a non-negative decimal typed by the user (comma allowed), or returns null. */

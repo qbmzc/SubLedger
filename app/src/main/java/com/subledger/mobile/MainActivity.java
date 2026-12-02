@@ -41,6 +41,10 @@ import java.util.function.Supplier;
 public final class MainActivity extends LedgerActivity {
     private static final int NOTIFICATIONS = 12;
     private static final int PICK_ICON = 13;
+    private static final int SCAN_PICK = 15;
+    private static final int SCAN_CAPTURE = 16;
+    /** Whether the bar shows 识别; it follows the setting when coming back from the settings screen. */
+    private boolean scanShown;
     private static final String[] FILTERS = {"进行中", "近 30 天", "已停止"};
     /** The editor's period choices: these presets, then 自定义 (a count of {@link #CUSTOM_CYCLES}). */
     private static final Subscription.Cycle[] PRESET_CYCLES = {Subscription.Cycle.WEEKLY,
@@ -82,7 +86,7 @@ public final class MainActivity extends LedgerActivity {
         super.onResume();
         LocalDate now = LocalDate.now();
         if (!now.equals(today) || ledgerStore().recordDue(rateStore().load(), now)
-                || ledgerStore().revision() != revision) {
+                || ledgerStore().revision() != revision || Recognizer.load(this).ready() != scanShown) {
             render();
         } else {
             // Rates may have changed on the statistics screen.
@@ -139,6 +143,10 @@ public final class MainActivity extends LedgerActivity {
         int scrollY = page == null ? 0 : page.scroll.getScrollY();
         boolean twoPane = twoPane();
         page = new Page("订阅账本", false, !twoPane, twoPane ? 1200 : 840, twoPane ? SIDE_DP : 0);
+        scanShown = Recognizer.load(this).ready();
+        if (scanShown) {
+            page.action("识别", false, this::scanMenu);
+        }
         page.action("统计", false, () -> open(StatsActivity.class));
         page.action("设置", false, () -> open(SettingsActivity.class));
         page.fab("添加订阅", () -> editor(null, null));
@@ -733,6 +741,15 @@ public final class MainActivity extends LedgerActivity {
 
     /** Subscription editor; {@code preset} prefills a new one from the common services. */
     private void editor(Subscription entry, Services.Service preset) {
+        editor(entry, preset, null, null);
+    }
+
+    /**
+     * Subscription editor. A new one can be prefilled from the common services ({@code preset}) or
+     * from a recognised picture ({@code draft}); {@code saved} (may be null) runs after it is stored.
+     */
+    private void editor(Subscription entry, Services.Service preset, Recognizer.Item draft,
+                        java.util.function.Consumer<Subscription> saved) {
         Sheet sheet = sheet(entry == null ? "添加订阅" : "编辑订阅").detents(0.62f, 1f).expanded();
         LinearLayout fields = sheet.body;
 
@@ -942,6 +959,59 @@ public final class MainActivity extends LedgerActivity {
                 String.valueOf(icon.shownImage()));
         String initial = state.get();
         sheet.unsaved(() -> !state.get().equals(initial));
+        if (draft != null) {
+            // After the initial state, so closing asks before the recognised values are lost.
+            if (!draft.title.isEmpty()) {
+                name.setText(draft.title);
+            }
+            if (draft.amount != null) {
+                amount.setText(draft.amount.toPlainString());
+            }
+            if (draft.currency != null) {
+                currency.setText(draft.currency);
+            }
+            Subscription.Cycle period = draft.cycle;
+            int count = draft.every;
+            if (period != null) {
+                try {
+                    // The canonical form, e.g. 12 months is yearly.
+                    Subscription.Builder probe = new Subscription.Builder();
+                    probe.title = "?";
+                    probe.cycle = period;
+                    probe.every = count;
+                    Subscription canonical = probe.build();
+                    period = canonical.cycle;
+                    count = canonical.every;
+                } catch (IllegalArgumentException ex) {
+                    period = null;
+                }
+            }
+            if (period != null) {
+                int choice = cycleChoice(period, count);
+                if (choice >= 0) {
+                    cycle.select(choice, true);
+                } else {
+                    cycle.select(PRESET_CYCLES.length, true);
+                    every.setText(Integer.toString(count));
+                    unit.select(customUnit(period), false);
+                }
+            }
+            LocalDate renewal = draft.next != null ? draft.next : draft.trial ? null : draft.date;
+            if (renewal != null) {
+                selectedDate[0] = renewal;
+                date.setText(renewal.toString());
+            }
+            trial.setChecked(draft.trial);
+            if (draft.category != null) {
+                category.setText(draft.category, false);
+            }
+            if (draft.note != null) {
+                note.setText(draft.note);
+            }
+            if ((draft.category != null || draft.note != null) && more.getVisibility() != View.VISIBLE) {
+                toggle[0].run();
+            }
+        }
         sheet.leading("取消", sheet::cancel);
         // A picture picked in this editor but not saved is deleted.
         sheet.onDismiss(icon::discardPicked);
@@ -1067,6 +1137,9 @@ public final class MainActivity extends LedgerActivity {
                     || entry.trial != updated.trial || !entry.anchor.equals(updated.anchor));
             if (!save(updated, resetReminder)) {
                 return false;
+            }
+            if (saved != null) {
+                saved.accept(updated);
             }
             if (firstEntry && updated.mode != Subscription.Mode.ENDED
                     && updated.reminderDays >= 0 && Build.VERSION.SDK_INT >= 33
@@ -1461,6 +1534,266 @@ public final class MainActivity extends LedgerActivity {
         sheet.show();
     }
 
+    // --- Recognising bills ------------------------------------------------------------------------
+
+    private void scanMenu() {
+        menu("识别账单", new String[]{"拍照", "从相册或文件选择"}, new Runnable[]{
+                () -> capture(SCAN_CAPTURE),
+                () -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), SCAN_PICK)}, -1);
+    }
+
+    /** Sends the picture to the configured model and shows what it found, to turn into drafts. */
+    private void scan(android.net.Uri uri) {
+        Recognizer.Config config = Recognizer.load(this);
+        if (!config.ready()) {
+            toast("请先在设置里开启并配置 AI 识别");
+            return;
+        }
+        Sheet sheet = sheet("识别账单").detents(0.62f, 1f);
+        LinearLayout body = sheet.body;
+        ImageView preview = new ImageView(this);
+        preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        preview.setBackground(shape(colors.card, 16));
+        preview.setClipToOutline(true);
+        preview.setContentDescription("要识别的图片");
+        body.addView(preview, new LinearLayout.LayoutParams(-1, dp(180)));
+        gap(body, 16);
+        LinearLayout progress = row();
+        progress.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.ProgressBar spinner = new android.widget.ProgressBar(this);
+        spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(colors.accent));
+        progress.addView(spinner, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        TextView status = label("正在读取图片…", 15, colors.ink, false);
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        statusParams.setMarginStart(dp(12));
+        progress.addView(status, statusParams);
+        body.addView(progress);
+        hint(body, "图片和订阅名称会发送到 " + config.host() + " 识别，通常需要几秒到半分钟。");
+        Recognizer.Call call = new Recognizer.Call();
+        sheet.leading("取消", sheet::dismiss);
+        sheet.onDismiss(call::cancel);
+        sheet.show();
+        List<Subscription> known = new ArrayList<>(ledger.subscriptions);
+        LocalDate day = LocalDate.now();
+        new Thread(() -> {
+            Recognizer.Result result = null;
+            String error = null;
+            try {
+                byte[] jpeg = AttachmentStore.scanImage(this, uri);
+                android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+                options.inSampleSize = 2;
+                android.graphics.Bitmap thumbnail = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, options);
+                runOnUiThread(() -> {
+                    preview.setImageBitmap(thumbnail);
+                    status.setText("正在识别…");
+                });
+                result = Recognizer.recognize(config, jpeg, known, day, call);
+            } catch (IOException ex) {
+                error = ex.getMessage();
+            } catch (RuntimeException ex) {
+                error = "无法读取这张图片";
+            }
+            Recognizer.Result found = result;
+            String problem = error;
+            runOnUiThread(() -> {
+                if (!call.cancelled() && sheet.isShowing() && !isFinishing() && !isDestroyed()) {
+                    showScan(sheet, preview, uri, known, found, problem);
+                }
+            });
+        }, "scan").start();
+    }
+
+    private void showScan(Sheet sheet, ImageView preview, android.net.Uri uri, List<Subscription> known,
+                          Recognizer.Result result, String error) {
+        LinearLayout body = sheet.body;
+        body.removeAllViews();
+        body.addView(preview, new LinearLayout.LayoutParams(-1, dp(180)));
+        gap(body, 16);
+        if (error != null || result.items.isEmpty()) {
+            body.addView(label(error != null ? error : result.message != null ? result.message
+                    : "没有在图片里找到订阅或扣款信息。", 15, error != null ? colors.amber : colors.ink, false));
+            gap(body, 16);
+            body.addView(action(error != null ? "重试" : "换一张图片", colors.card, colors.accent, () -> {
+                sheet.dismiss();
+                if (error != null) {
+                    scan(uri);
+                } else {
+                    scanMenu();
+                }
+            }), new LinearLayout.LayoutParams(-1, dp(48)));
+            return;
+        }
+        if (result.message != null) {
+            body.addView(label(result.message, 14, colors.ink, false));
+            gap(body, 12);
+        }
+        CompoundButton keep = check("把图片保存为票据", true);
+        body.addView(keep, new LinearLayout.LayoutParams(-1, -2));
+        Ledger current = ledgerStore().load();
+        for (Recognizer.Item item : result.items) {
+            gap(body, 12);
+            Subscription matched = item.match == null ? null : current.subscription(known.get(item.match).id);
+            body.addView(scanCard(sheet, item, matched, current, uri, keep));
+        }
+        hint(body, "识别结果可能有误，保存前请核对金额和日期。");
+    }
+
+    /** One recognised item with what can be done with it. */
+    private View scanCard(Sheet sheet, Recognizer.Item item, Subscription matched, Ledger current,
+                          android.net.Uri uri, CompoundButton keep) {
+        LinearLayout card = panel(colors.card, 20);
+        String title = matched != null ? matched.title : item.title.isEmpty() ? "未知服务" : item.title;
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(iconView(matched, title, 40), new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout names = column();
+        names.addView(label(title, 16, colors.ink, true));
+        names.addView(label(matched != null ? "已有订阅" + (item.title.isEmpty() || item.title.equals(matched.title)
+                ? "" : "（图中为「" + item.title + "」）") : "新订阅", 12, colors.muted, false));
+        LinearLayout.LayoutParams namesParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        namesParams.setMarginStart(dp(12));
+        header.addView(names, namesParams);
+        card.addView(header);
+
+        List<String> facts = new ArrayList<>();
+        if (item.amount != null) {
+            facts.add(item.currency != null ? money(item.currency, item.amount) : item.amount.toPlainString());
+        }
+        if (item.cycle != null) {
+            facts.add(cycleText(item.cycle, item.every));
+        }
+        if (item.trial) {
+            facts.add("免费试用");
+        }
+        if (item.date != null) {
+            facts.add("扣款 " + item.date);
+        }
+        if (item.next != null) {
+            facts.add((item.trial ? "试用到 " : "下次 ") + item.next);
+        }
+        if (item.category != null) {
+            facts.add(item.category);
+        }
+        if (!facts.isEmpty()) {
+            gap(card, 10);
+            card.addView(label(String.join(" · ", facts), 14, colors.ink, false));
+        }
+
+        boolean charged = item.date != null && !item.trial && !item.date.isAfter(LocalDate.now());
+        Payment existing = null;
+        if (matched != null && item.date != null) {
+            for (Payment payment : current.paymentsOf(matched.id)) {
+                if (payment.date.equals(item.date)) {
+                    existing = payment;
+                }
+            }
+        }
+        if (matched == null && charged) {
+            gap(card, 6);
+            card.addView(label("保存订阅时会一并记下 " + item.date + " 的这笔扣款。", 12, colors.muted, false));
+        } else if (existing != null) {
+            gap(card, 6);
+            card.addView(label(item.date + " 的扣款已经记录过。", 12, colors.muted, false));
+        }
+        gap(card, 12);
+        if (matched != null) {
+            Payment recorded = existing;
+            if (recorded != null) {
+                card.addView(action("把图片附到这笔扣款", colors.hero, colors.onHero, () -> {
+                    sheet.dismiss();
+                    attachFiles(java.util.Collections.singletonList(uri), recorded.id, null);
+                }), new LinearLayout.LayoutParams(-1, dp(46)));
+            } else {
+                card.addView(action("补记这笔扣款", colors.hero, colors.onHero, () -> {
+                    sheet.dismiss();
+                    backfillFromScan(matched, item, uri, keep.isChecked());
+                }), new LinearLayout.LayoutParams(-1, dp(46)));
+            }
+            gap(card, 8);
+            card.addView(action("作为新订阅添加", colors.paper, colors.accent, () -> {
+                sheet.dismiss();
+                newFromScan(item, uri, keep.isChecked());
+            }), new LinearLayout.LayoutParams(-1, dp(46)));
+        } else {
+            card.addView(action("添加为订阅", colors.hero, colors.onHero, () -> {
+                sheet.dismiss();
+                newFromScan(item, uri, keep.isChecked());
+            }), new LinearLayout.LayoutParams(-1, dp(46)));
+        }
+        return card;
+    }
+
+    private static String cycleText(Subscription.Cycle cycle, int every) {
+        try {
+            Subscription.Builder probe = new Subscription.Builder();
+            probe.title = "?";
+            probe.cycle = cycle;
+            probe.every = every;
+            return probe.build().cycleLabel();
+        } catch (IllegalArgumentException ex) {
+            return cycle.name();
+        }
+    }
+
+    /** The editor prefilled from the picture; saving also records the pictured charge and keeps the picture. */
+    private void newFromScan(Recognizer.Item item, android.net.Uri uri, boolean keep) {
+        editor(null, null, item, saved -> {
+            LocalDate charged = item.trial ? null : item.date;
+            if (charged != null && !charged.isAfter(LocalDate.now())) {
+                String paymentId = Payment.idFor(saved.id, charged);
+                boolean recorded = commit(() -> {
+                    Ledger current = ledgerStore().load();
+                    if (current.payment(paymentId) != null) {
+                        // Already recorded, e.g. a renewal due today.
+                        return current;
+                    }
+                    Subscription entry = current.subscription(saved.id);
+                    if (entry == null) {
+                        throw new IllegalStateException("订阅已删除");
+                    }
+                    Ledger.Money cost = current.costForManualPayment(entry, rateStore().load());
+                    return current.addPayment(new Payment(paymentId, entry.id, entry.title, charged,
+                            entry.amount, entry.currency, cost.amount, cost.currency, entry.splitWays, null, false));
+                });
+                if (recorded) {
+                    toast("已添加订阅，并记下 " + charged + " 的扣款");
+                    if (keep) {
+                        attachFiles(java.util.Collections.singletonList(uri), paymentId, null);
+                    }
+                    render();
+                    return;
+                }
+            }
+            if (keep) {
+                // Not tied to a charge: kept with the subscription (订阅资料).
+                attachFiles(java.util.Collections.singletonList(uri), saved.id, null);
+            }
+        });
+    }
+
+    /** The 补记扣款 sheet prefilled from the picture; the picture becomes that charge's receipt. */
+    private void backfillFromScan(Subscription matched, Recognizer.Item item, android.net.Uri uri, boolean keep) {
+        List<Subscription> choices = new ArrayList<>(ledgerStore().load().subscriptions);
+        int selected = 0;
+        for (int i = 0; i < choices.size(); i++) {
+            if (choices.get(i).id.equals(matched.id)) {
+                selected = i;
+            }
+        }
+        boolean sameCurrency = item.currency == null || item.currency.equals(matched.currency);
+        String note = item.amount != null && !sameCurrency
+                ? "图中金额为 " + money(item.currency, item.amount) + "，这个订阅按 " + matched.currency + " 记账，请换算后填写。"
+                : null;
+        backfillSheet(choices, selected, item.date != null ? item.date : LocalDate.now(),
+                sameCurrency ? item.amount : null, note, payment -> {
+                    if (keep) {
+                        attachFiles(java.util.Collections.singletonList(uri), payment.id, null);
+                    }
+                    render();
+                });
+    }
+
     private static boolean validCurrency(String code) {
         try {
             Currency.getInstance(code);
@@ -1506,6 +1839,18 @@ public final class MainActivity extends LedgerActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SCAN_CAPTURE) {
+            if (captured(resultCode)) {
+                scan(CaptureProvider.uri());
+            }
+            return;
+        }
+        if (requestCode == SCAN_PICK) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                scan(data.getData());
+            }
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             if (requestCode == PICK_ICON) {
                 pickingIcon = null;

@@ -8,8 +8,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.text.InputType;
 import android.view.View;
 import android.widget.CompoundButton;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -26,6 +28,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** Settings: ledger shortcuts, backups, reminder health, appearance and updates. */
 public final class SettingsActivity extends LedgerActivity {
@@ -56,6 +59,7 @@ public final class SettingsActivity extends LedgerActivity {
 
         renderBackup(root);
         renderReminders(root);
+        renderRecognition(root);
 
         if (Palette.dynamicAvailable()) {
             section(root, "外观");
@@ -78,7 +82,9 @@ public final class SettingsActivity extends LedgerActivity {
         }));
         addRow(about, link("项目主页", "GitHub", () -> view(Uri.parse(HOME))));
         root.addView(about);
-        hint(root, "账本只保存在本机。应用只在获取汇率和检查更新时联网，不上传任何订阅内容。");
+        hint(root, Recognizer.load(this).enabled
+                ? "账本只保存在本机。应用联网只为获取汇率、检查更新，以及在你使用 AI 识别时把所选图片和订阅名称发给你设置的接口。"
+                : "账本只保存在本机。应用只在获取汇率和检查更新时联网，不上传任何订阅内容。");
         gap(root, 24);
     }
 
@@ -330,6 +336,145 @@ public final class SettingsActivity extends LedgerActivity {
         }
     }
 
+
+    // --- AI recognition ---------------------------------------------------------------------------
+
+    private void renderRecognition(LinearLayout root) {
+        section(root, "AI 识别账单");
+        Recognizer.Config config = Recognizer.load(this);
+        LinearLayout group = group();
+        addRow(group, toggle("用 AI 识别账单图片", config.enabled, on -> {
+            if (on && !config.complete()) {
+                // Turned on once the endpoint is saved; closing the sheet turns the switch back.
+                recognitionSheet(true);
+                return;
+            }
+            Recognizer.save(this, new Recognizer.Config(on, config.protocol, config.baseUrl, config.apiKey, config.model));
+            render();
+        }));
+        addRow(group, link("接口设置", config.complete() ? config.protocol.label + " · " + config.model : "未设置",
+                () -> recognitionSheet(false)));
+        root.addView(group);
+        hint(root, config.enabled
+                ? "在首页点「识别」，拍照或选一张账单截图，识别结果会填进表单，由你核对后保存。图片和订阅名称会发送到 "
+                        + config.host() + "。"
+                : "用你自己配置的 AI 模型识别账单截图或照片里的订阅和扣款，自动填表。默认关闭，关闭时不会发送任何内容。");
+    }
+
+    /** Endpoint, key and model; {@code enabling} turns recognition on when saved. */
+    private void recognitionSheet(boolean enabling) {
+        Recognizer.Config saved = Recognizer.load(this);
+        Sheet sheet = sheet("AI 接口设置").detents(1f);
+        LinearLayout body = sheet.body;
+        body.addView(label("选择服务商提供的接口格式：OpenAI、通义千问、豆包、智谱、硅基流动、OpenRouter 等大多提供 OpenAI 兼容接口，"
+                + "Claude 用 Anthropic 格式。所用模型需要能识别图片。", 13, colors.muted, false));
+        gap(body, 12);
+        Recognizer.Protocol[] protocols = Recognizer.Protocol.values();
+        String[] labels = new String[protocols.length];
+        for (int i = 0; i < protocols.length; i++) {
+            labels[i] = protocols[i].label;
+        }
+        EditText base = input("", saved.baseUrl,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 300);
+        EditText key = input("API Key", saved.apiKey,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 400);
+        EditText model = input("", saved.model, InputType.TYPE_CLASS_TEXT, 100);
+        TextView baseHint = label("", 12, colors.muted, false);
+        baseHint.setPadding(dp(4), dp(4), dp(4), 0);
+        Runnable[] describe = new Runnable[1];
+        Segmented protocol = segmented(labels, saved.protocol.ordinal(), index -> describe[0].run());
+        describe[0] = () -> {
+            boolean openai = protocols[protocol.selected()] == Recognizer.Protocol.OPENAI;
+            base.setHint(openai ? "https://api.openai.com/v1" : "https://api.anthropic.com");
+            baseHint.setText(openai ? "填到 /v1 这一级（以服务商文档为准），应用会补上 /chat/completions。"
+                    : "填服务商给出的地址，应用会补上 /v1/messages。");
+            model.setHint(openai ? "例如 gpt-4o、qwen-vl-max" : "例如 claude-opus-5-5");
+        };
+        describe[0].run();
+        addField(body, "接口格式", protocol);
+        protocol.getLayoutParams().height = dp(42);
+        addField(body, "接口地址", base);
+        body.addView(baseHint);
+        addField(body, "API Key", key);
+        addField(body, "模型名称", model);
+        hint(body, "API Key 只保存在本机，不会进入备份。");
+
+        gap(body, 16);
+        TextView result = label("", 13, colors.muted, false);
+        result.setPadding(dp(4), 0, dp(4), 0);
+        Recognizer.Call[] testing = new Recognizer.Call[1];
+        Supplier<Recognizer.Config> current = () -> new Recognizer.Config(enabling || saved.enabled,
+                protocols[protocol.selected()], fieldValue(base), fieldValue(key), fieldValue(model));
+        body.addView(action("测试连接", colors.card, colors.accent, () -> {
+            Recognizer.Config config = current.get();
+            if (!config.complete()) {
+                result.setTextColor(colors.amber);
+                result.setText("请先填写接口地址、API Key 和模型名称。");
+                return;
+            }
+            if (testing[0] != null) {
+                testing[0].cancel();
+            }
+            Recognizer.Call call = new Recognizer.Call();
+            testing[0] = call;
+            result.setTextColor(colors.muted);
+            result.setText("正在连接 " + config.host() + "…");
+            new Thread(() -> {
+                String outcome;
+                boolean ok;
+                try {
+                    String reply = Recognizer.test(config, call).trim();
+                    outcome = "连接成功，模型回复：" + (reply.length() > 40 ? reply.substring(0, 40) + "…" : reply);
+                    ok = true;
+                } catch (IOException ex) {
+                    outcome = "连接失败：" + ex.getMessage();
+                    ok = false;
+                }
+                String text = outcome;
+                boolean success = ok;
+                runOnUiThread(() -> {
+                    if (!call.cancelled()) {
+                        result.setTextColor(success ? colors.accent : colors.amber);
+                        result.setText(text);
+                    }
+                });
+            }, "ai-test").start();
+        }), new LinearLayout.LayoutParams(-1, dp(48)));
+        gap(body, 8);
+        body.addView(result);
+        hint(body, "测试只检查地址、Key 和模型名称；识别图片还需要模型支持图片输入。");
+
+        Supplier<String> state = () -> String.join("\u0001", Integer.toString(protocol.selected()),
+                fieldValue(base), fieldValue(key), fieldValue(model));
+        String initial = state.get();
+        sheet.unsaved(() -> !state.get().equals(initial));
+        sheet.leading("取消", sheet::cancel);
+        sheet.trailing("保存", () -> {
+            Recognizer.Config config = current.get();
+            if (!config.baseUrl.toLowerCase(Locale.ROOT).startsWith("https://")) {
+                base.setError("需要以 https:// 开头");
+                return false;
+            }
+            if (config.apiKey.isEmpty()) {
+                key.setError("请填写 API Key");
+                return false;
+            }
+            if (config.model.isEmpty()) {
+                model.setError("请填写模型名称");
+                return false;
+            }
+            Recognizer.save(this, config);
+            toast(config.enabled ? "已保存，可在首页点「识别」" : "已保存");
+            return true;
+        });
+        sheet.onDismiss(() -> {
+            if (testing[0] != null) {
+                testing[0].cancel();
+            }
+            render();
+        });
+        sheet.show();
+    }
 
     // --- Rows -----------------------------------------------------------------------------------
 

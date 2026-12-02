@@ -37,6 +37,9 @@
             <meta-data android:name="android.appwidget.provider"
                 android:resource="@xml/ledger_widget" />
         </receiver>
+        <!-- Lets the camera app write one photo into the cache (no AndroidX FileProvider). -->
+        <provider android:name=".CaptureProvider" android:authorities="com.subledger.mobile.capture"
+            android:exported="false" android:grantUriPermissions="true" />
         <receiver android:name=".UpdateStatus" android:exported="false" />
         <receiver android:name=".RenewalReminder" android:exported="false">
             <intent-filter>

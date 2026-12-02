@@ -35,6 +35,7 @@ final class AttachmentStore {
     private static final int MAX_EDGE = 2400;
     static final int ICON_EDGE = 256;
     private static final int ICON_SOURCE_EDGE = 2048;
+    private static final int SCAN_EDGE = 1600;
     private static final LruCache<String, Bitmap> THUMBNAILS = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
         @Override
         protected int sizeOf(String key, Bitmap value) {
@@ -183,6 +184,24 @@ final class AttachmentStore {
         canvas.drawBitmap(bitmap, 0, 0, null);
         bitmap.recycle();
         return flat;
+    }
+
+    /**
+     * A picked image as a JPEG for recognition ({@link Recognizer}): upright, longest edge at most
+     * {@value #SCAN_EDGE} px (enough to read a receipt, small enough to send), transparent parts on
+     * white. Blocking; call off the main thread.
+     */
+    static byte[] scanImage(Context context, Uri uri) throws IOException {
+        Bitmap bitmap = flatten(load(context.getContentResolver(), uri, SCAN_EDGE), 0xFFFFFFFF);
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)) {
+                throw new IOException("无法读取图片");
+            }
+            return out.toByteArray();
+        } finally {
+            bitmap.recycle();
+        }
     }
 
     /** A picked picture to crop into an icon, with hints for the background behind it. */

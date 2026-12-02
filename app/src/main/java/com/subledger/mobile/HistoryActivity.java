@@ -1,13 +1,9 @@
 package com.subledger.mobile;
 
 import android.os.Bundle;
-import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.AdapterView;
-import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.Spinner;
 import android.widget.TextView;
 
 import java.math.BigDecimal;
@@ -17,7 +13,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
 
 /** Recorded charges, newest first, optionally limited to one subscription or wallet. */
 public final class HistoryActivity extends LedgerActivity {
@@ -301,90 +296,11 @@ public final class HistoryActivity extends LedgerActivity {
             return;
         }
         int selected = 0;
-        String[] names = new String[choices.size()];
         for (int i = 0; i < choices.size(); i++) {
-            names[i] = choices.get(i).title;
             if (choices.get(i).id.equals(subscriptionFilter)) {
                 selected = i;
             }
         }
-        Sheet sheet = sheet("补记扣款").detents(0.62f, 1f).expanded();
-        LinearLayout fields = sheet.body;
-        Spinner subscription = options(names, selected);
-        addField(fields, "订阅", subscription);
-        LocalDate[] date = {LocalDate.now()};
-        TextView dateButton = pickerField(date[0].toString());
-        dateButton.setOnClickListener(view -> chooseDate(date[0], picked -> {
-            date[0] = picked;
-            dateButton.setText(picked.toString());
-        }));
-        addField(fields, "扣款日期", dateButton);
-        EditText amount = input("账单金额", choices.get(selected).amount.toPlainString(),
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 20);
-        addField(fields, "账单金额", amount);
-        TextView billCurrency = label("", 12, colors.muted, false);
-        billCurrency.setPadding(dp(4), dp(4), dp(4), 0);
-        fields.addView(billCurrency);
-        LinearLayout costRow = row();
-        EditText cost = input("留空则自动计算", "",
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 20);
-        costRow.addView(cost, new LinearLayout.LayoutParams(0, -2, 1f));
-        EditText costCode = input("币种", rates.base,
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS, 3);
-        LinearLayout.LayoutParams codeParams = new LinearLayout.LayoutParams(dp(96), -2);
-        codeParams.setMarginStart(dp(8));
-        costRow.addView(costCode, codeParams);
-        addField(fields, "实际花费（选填）", costRow);
-        hint(fields, "补记不会改动余额账户。留空时按订阅的实际成本或当前汇率计算。");
-        subscription.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                amount.setText(choices.get(position).amount.toPlainString());
-                billCurrency.setText("币种 " + choices.get(position).currency);
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) { }
-        });
-
-        sheet.leading("取消", sheet::cancel);
-        sheet.trailing("保存", () -> {
-            Subscription entry = choices.get(subscription.getSelectedItemPosition());
-            BigDecimal bill = parseAmount(fieldValue(amount));
-            if (bill == null) {
-                amount.setError("请输入有效金额");
-                return false;
-            }
-            Payment payment;
-            try {
-                BigDecimal costValue;
-                String costCurrency;
-                if (fieldValue(cost).isEmpty()) {
-                    Subscription.Builder priced = entry.toBuilder();
-                    priced.amount = bill;
-                    Ledger.Money real = ledger.costForManualPayment(priced.build(), rates);
-                    costValue = real.amount;
-                    costCurrency = real.currency;
-                } else {
-                    costValue = parseAmount(fieldValue(cost));
-                    costCurrency = fieldValue(costCode).toUpperCase(Locale.ROOT);
-                    if (costValue == null) {
-                        cost.setError("请输入有效金额，或留空");
-                        return false;
-                    }
-                }
-                payment = new Payment(UUID.randomUUID().toString(), entry.id, entry.title, date[0],
-                        bill, entry.currency, costValue, costCurrency, entry.splitWays, null, false);
-            } catch (IllegalArgumentException ex) {
-                toast("请检查金额的小数位和币种");
-                return false;
-            }
-            if (!commit(() -> ledgerStore().load().addPayment(payment))) {
-                return false;
-            }
-            render();
-            return true;
-        });
-        sheet.show();
+        backfillSheet(choices, selected, LocalDate.now(), null, null, payment -> render());
     }
 }
