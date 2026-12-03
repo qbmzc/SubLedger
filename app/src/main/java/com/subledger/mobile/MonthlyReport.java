@@ -8,6 +8,7 @@ import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Currency;
@@ -18,39 +19,51 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * A month's statement for reimbursement or bookkeeping: a ZIP with a CSV of that month's payments
- * and top-ups, plus their invoices under readable names such as
+ * A statement for reimbursement or bookkeeping: a ZIP with a CSV of the chosen payments and
+ * top-ups in a range of months, plus their invoices under readable names such as
  * {@code 发票/2026-11-12 Claude Pro USD 20.pdf}. Not a backup; it cannot be imported.
  */
 final class MonthlyReport {
     static final String INVOICES = "发票/";
 
-    final YearMonth month;
+    /** First and last month covered, {@code from} ≤ {@code to}. */
+    final YearMonth from, to;
     final List<Payment> payments = new ArrayList<>();
     final List<TopUp> topUps = new ArrayList<>();
     /** Exported file name (inside the ZIP) for each attachment, in row order. */
     final Map<Attachment, String> files = new LinkedHashMap<>();
-    /** The user's share of this month's payments in the base currency, and how many lack a rate. */
+    /** The user's share of the payments in the base currency, and how many lack a rate. */
     final BigDecimal total;
     final int unconverted;
     private final Ledger ledger;
     private final Rates rates;
 
+    /** Every payment and top-up of {@code month}. */
     MonthlyReport(Ledger ledger, Rates rates, YearMonth month) {
+        this(ledger, rates, month, month, id -> true);
+    }
+
+    /**
+     * The payments and top-ups dated in {@code first}..{@code last} (either order) whose id
+     * {@code include} accepts, oldest first (the ledger keeps both lists in date order).
+     */
+    MonthlyReport(Ledger ledger, Rates rates, YearMonth first, YearMonth last, Predicate<String> include) {
         this.ledger = ledger;
         this.rates = rates;
-        this.month = month;
+        this.from = first.isAfter(last) ? last : first;
+        this.to = first.isAfter(last) ? first : last;
         for (Payment payment : ledger.payments) {
-            if (YearMonth.from(payment.date).equals(month)) {
+            if (covers(payment.date) && include.test(payment.id)) {
                 payments.add(payment);
             }
         }
         for (TopUp topUp : ledger.topUps) {
-            if (YearMonth.from(topUp.date).equals(month)) {
+            if (covers(topUp.date) && include.test(topUp.id)) {
                 topUps.add(topUp);
             }
         }
@@ -76,6 +89,11 @@ final class MonthlyReport {
         unconverted = missing;
     }
 
+    private boolean covers(LocalDate date) {
+        YearMonth month = YearMonth.from(date);
+        return !month.isBefore(from) && !month.isAfter(to);
+    }
+
     /** Months that have payments or top-ups, newest first. */
     static List<YearMonth> months(Ledger ledger) {
         TreeSet<YearMonth> months = new TreeSet<>();
@@ -92,9 +110,35 @@ final class MonthlyReport {
         return payments.size() + topUps.size();
     }
 
-    String zipName() {
-        return "账单-" + month + ".zip";
+    /** Number of invoice files that will be exported. */
+    int invoices() {
+        return files.size();
     }
+
+    /** The range for file names: {@code 2026-11}, or {@code 2026-09至2026-11}. */
+    String period() {
+        return from.equals(to) ? from.toString() : from + "至" + to;
+    }
+
+    /** The range for people: 2026 年 11 月, 2026 年 9–11 月, or 2025 年 12 月 – 2026 年 2 月. */
+    String label() {
+        return label(from, to);
+    }
+
+    static String label(YearMonth from, YearMonth to) {
+        if (from.equals(to)) {
+            return from.getYear() + " 年 " + from.getMonthValue() + " 月";
+        }
+        if (from.getYear() == to.getYear()) {
+            return from.getYear() + " 年 " + from.getMonthValue() + "–" + to.getMonthValue() + " 月";
+        }
+        return from.getYear() + " 年 " + from.getMonthValue() + " 月 – " + to.getYear() + " 年 " + to.getMonthValue() + " 月";
+    }
+
+    String zipName() {
+        return "账单-" + period() + ".zip";
+    }
+
 
     private void name(String ownerId, String base, Set<String> used) {
         String stem = safe(base);
@@ -181,7 +225,7 @@ final class MonthlyReport {
     /** Writes the ZIP. Attachments whose file is missing from {@code folder} are skipped. Returns files written. */
     int write(OutputStream out, File folder) throws IOException {
         ZipOutputStream zip = new ZipOutputStream(out);
-        zip.putNextEntry(new ZipEntry("账单-" + month + ".csv"));
+        zip.putNextEntry(new ZipEntry("账单-" + period() + ".csv"));
         zip.write(csv().getBytes(StandardCharsets.UTF_8));
         zip.closeEntry();
         int written = 0;

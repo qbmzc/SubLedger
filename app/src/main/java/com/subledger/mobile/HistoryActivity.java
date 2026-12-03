@@ -10,9 +10,11 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /** Recorded charges, newest first, optionally limited to one subscription or wallet. */
 public final class HistoryActivity extends LedgerActivity {
@@ -144,12 +146,34 @@ public final class HistoryActivity extends LedgerActivity {
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(heading(label(title, 17, colors.ink, true)), new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView export = action("导出", colors.card, colors.accent, () -> exportMonth(month));
+        TextView export = action("导出", colors.card, colors.accent, () -> exportSheet(month, filteredIds()));
         export.setBackground(ripple(colors.card, 20));
         export.setContentDescription("导出 " + month.getYear() + " 年 " + month.getMonthValue() + " 月账单与发票");
         header.addView(export, new LinearLayout.LayoutParams(dp(68), dp(38)));
         root.addView(header);
         gap(root, 8);
+    }
+
+    /** With a filter, the export starts with just the filtered records ticked (and the wallet's top-ups). */
+    private Set<String> filteredIds() {
+        if (subscriptionFilter == null && walletFilter == null) {
+            return null;
+        }
+        Set<String> ids = new HashSet<>();
+        for (Payment payment : ledger.payments) {
+            if ((subscriptionFilter == null || subscriptionFilter.equals(payment.subscriptionId))
+                    && (walletFilter == null || walletFilter.equals(payment.walletId))) {
+                ids.add(payment.id);
+            }
+        }
+        if (subscriptionFilter == null) {
+            for (TopUp topUp : ledger.topUps) {
+                if (walletFilter.equals(topUp.walletId)) {
+                    ids.add(topUp.id);
+                }
+            }
+        }
+        return ids;
     }
 
     private String filterName() {

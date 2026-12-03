@@ -356,7 +356,7 @@ public final class MainActivity extends LedgerActivity {
     /** The overview pane's links on expanded windows, so the settings menu is not the only way in. */
     private View shortcuts() {
         LinearLayout group = group();
-        String[] names = {"余额账户", "扣款记录", "支出统计与汇率", "按月导出账单与发票"};
+        String[] names = {"余额账户", "扣款记录", "支出统计与汇率", "导出账单与发票"};
         Runnable[] actions = {() -> open(WalletsActivity.class), () -> open(HistoryActivity.class),
                 () -> open(StatsActivity.class), this::chooseMonthToExport};
         for (int i = 0; i < names.length; i++) {

@@ -58,10 +58,15 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Currency;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /** Shared palette, view helpers, page scaffold and exchange-rate refresh for the app's screens. */
@@ -189,8 +194,9 @@ abstract class LedgerActivity extends Activity {
     static final int PICK_ATTACHMENTS = 40;
     static final int EXPORT_MONTH = 41;
     static final int CAPTURE_ATTACHMENT = 42;
-    /** Month being exported while the save dialog is open; survives activity recreation. */
+    /** Export waiting for the save dialog ("from/to" months, and the ticked record ids); survives recreation. */
     private String pendingExport;
+    private ArrayList<String> pendingExportIds;
     /** Owner whose attachments are being picked; survives activity recreation. */
     private String pendingOwner;
     private AttachmentStrip pendingStrip;
@@ -211,6 +217,7 @@ abstract class LedgerActivity extends Activity {
         if (state != null) {
             pendingOwner = state.getString("pendingOwner");
             pendingExport = state.getString("pendingExport");
+            pendingExportIds = state.getStringArrayList("pendingExportIds");
         }
     }
 
@@ -252,6 +259,7 @@ abstract class LedgerActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putString("pendingOwner", pendingOwner);
         state.putString("pendingExport", pendingExport);
+        state.putStringArrayList("pendingExportIds", pendingExportIds);
     }
 
     @Override
@@ -538,38 +546,323 @@ abstract class LedgerActivity extends Activity {
                 }).show();
     }
 
-    /** Lets the user pick a month with records, then exports its statement. */
+    // --- Export -----------------------------------------------------------------------------
+
+    private static final String EXPORT_PREFS = "export", EXPORT_SKIPPED = "skipped";
+
+    /** The export sheet from the menus, starting at the newest month with records. */
     void chooseMonthToExport() {
+        exportSheet(null, null);
+    }
+
+    /**
+     * 导出账单与发票: a range of months, then a checklist of its payments and top-ups, so only the
+     * ones to hand in (e.g. to a reimbursement system) go into the ZIP; see {@link MonthlyReport}.
+     * {@code preselected} ticks only those record ids (a filtered history); null ticks everything
+     * except the subscriptions and wallets that had nothing ticked in the last such export.
+     */
+    void exportSheet(YearMonth month, Set<String> preselected) {
         Ledger ledger = ledgerStore().load();
-        List<java.time.YearMonth> months = MonthlyReport.months(ledger);
+        List<YearMonth> months = MonthlyReport.months(ledger);
         if (months.isEmpty()) {
             toast("还没有扣款或充值记录");
             return;
         }
         Rates rates = rateStore().load();
-        String[] labels = new String[months.size()];
-        Runnable[] handlers = new Runnable[months.size()];
-        for (int i = 0; i < labels.length; i++) {
-            java.time.YearMonth month = months.get(i);
-            MonthlyReport report = new MonthlyReport(ledger, rates, month);
-            labels[i] = month.getYear() + " 年 " + month.getMonthValue() + " 月 · "
-                    + report.records() + " 笔记录 · " + report.files.size() + " 个附件";
-            handlers[i] = () -> exportMonth(month);
+        Map<String, Integer> counts = ledger.attachmentCounts();
+        Set<String> skipped = exportSkipped();
+        YearMonth first = month != null ? month : months.get(0);
+        YearMonth[] range = {first, first};
+        // Ticked record ids. A record gets its default the first time it is shown; after that the
+        // user's choice sticks while the range changes.
+        Set<String> chosen = new HashSet<>();
+        Set<String> seen = new HashSet<>();
+        MonthlyReport[] shown = new MonthlyReport[1];
+
+        Sheet sheet = sheet("导出账单与发票").detents(0.7f, 1f);
+        LinearLayout body = sheet.body;
+        LinearLayout rangeRow = row();
+        rangeRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView fromField = pickerField("");
+        TextView toField = pickerField("");
+        rangeRow.addView(fromField, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView until = label("至", 15, colors.muted, false);
+        until.setPadding(dp(10), 0, dp(10), 0);
+        rangeRow.addView(until);
+        rangeRow.addView(toField, new LinearLayout.LayoutParams(0, -2, 1f));
+        addField(body, "月份", rangeRow);
+        gap(body, 16);
+        TextView summary = label("", 15, colors.ink, true);
+        summary.setPadding(dp(4), 0, dp(4), 0);
+        body.addView(summary);
+        TextView total = label("", 13, colors.muted, false);
+        total.setPadding(dp(4), dp(2), dp(4), 0);
+        body.addView(total);
+        gap(body, 12);
+        LinearLayout quick = row();
+        body.addView(quick);
+        LinearLayout list = column();
+        body.addView(list);
+        hint(body, "导出为一个压缩包：明细表（CSV，可用 Excel 打开）和按「日期 名称 币种 金额」改好名的发票文件。"
+                + (preselected == null ? "这次一笔都没勾选的订阅和账户，下次导出时默认也不勾选。" : ""));
+
+        Runnable summarize = () -> {
+            MonthlyReport report = new MonthlyReport(ledger, rates, range[0], range[1], chosen::contains);
+            if (report.records() == 0) {
+                summary.setText("未选择记录");
+                total.setText("勾选要导出的扣款和充值");
+                return;
+            }
+            String text = "已选 " + report.payments.size() + " 笔扣款";
+            if (!report.topUps.isEmpty()) {
+                text = (report.payments.isEmpty() ? "已选 " : text + "、") + report.topUps.size() + " 笔充值";
+            }
+            summary.setText(text + " · " + report.invoices() + " 个发票");
+            total.setText(report.payments.isEmpty() ? "充值不计入合计"
+                    : "我承担合计 " + money(rates.base, report.total)
+                    + (report.unconverted > 0 ? "（" + report.unconverted + " 笔缺少汇率未计入）" : ""));
+        };
+        Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            fromField.setText(MonthlyReport.label(range[0], range[0]));
+            toField.setText(MonthlyReport.label(range[1], range[1]));
+            MonthlyReport all = new MonthlyReport(ledger, rates, range[0], range[1], id -> true);
+            shown[0] = all;
+            list.removeAllViews();
+            boolean several = !range[0].equals(range[1]);
+            YearMonth current = null;
+            LinearLayout group = null;
+            int p = 0, t = 0;
+            while (p < all.payments.size() || t < all.topUps.size()) {
+                boolean payment = t >= all.topUps.size() || (p < all.payments.size()
+                        && !all.payments.get(p).date.isAfter(all.topUps.get(t).date));
+                LocalDate date = payment ? all.payments.get(p).date : all.topUps.get(t).date;
+                if (group == null || !YearMonth.from(date).equals(current)) {
+                    current = YearMonth.from(date);
+                    if (several) {
+                        gap(list, 14);
+                        TextView caption = label(MonthlyReport.label(current, current), 13, colors.muted, true);
+                        caption.setPadding(dp(4), 0, dp(4), dp(6));
+                        list.addView(caption);
+                    } else {
+                        gap(list, 12);
+                    }
+                    group = group();
+                    list.addView(group);
+                }
+                String day = String.format(Locale.ROOT, "%02d-%02d", date.getMonthValue(), date.getDayOfMonth());
+                String id, owner, detail, value;
+                View icon;
+                if (payment) {
+                    Payment entry = all.payments.get(p++);
+                    id = entry.id;
+                    owner = entry.subscriptionId;
+                    icon = iconView(ledger.subscription(entry.subscriptionId), entry.title, 34);
+                    BigDecimal mine = entry.mine(rates);
+                    value = mine == null ? money(entry.costCurrency, entry.cost) : money(rates.base, mine);
+                    detail = day + "  " + entry.title;
+                } else {
+                    TopUp entry = all.topUps.get(t++);
+                    id = entry.id;
+                    owner = entry.walletId;
+                    Wallet wallet = ledger.wallet(entry.walletId);
+                    String name = wallet == null ? "余额账户" : wallet.name;
+                    icon = iconView(null, name, 34);
+                    value = money(entry.currency, entry.amount);
+                    detail = day + "  充值 · " + name;
+                }
+                if (seen.add(id) && (preselected != null ? preselected.contains(id) : !skipped.contains(owner))) {
+                    chosen.add(id);
+                }
+                Integer files = counts.get(id);
+                addRow(group, exportRow(icon, detail, files == null ? "无发票" : files + " 个发票", value,
+                        chosen.contains(id), on -> {
+                            if (on) {
+                                chosen.add(id);
+                            } else {
+                                chosen.remove(id);
+                            }
+                            summarize.run();
+                        }));
+            }
+            summarize.run();
+        };
+
+        String[] quickNames = {"全选", "全不选", "只选有发票的"};
+        for (int i = 0; i < quickNames.length; i++) {
+            int which = i;
+            TextView button = action(quickNames[i], colors.card, colors.accent, () -> {
+                for (String id : recordIds(shown[0])) {
+                    boolean on = which == 0 || (which == 2 && counts.containsKey(id));
+                    if (on) {
+                        chosen.add(id);
+                    } else {
+                        chosen.remove(id);
+                    }
+                }
+                render[0].run();
+            });
+            button.setTextSize(14);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(40), i == 2 ? 1.4f : 1f);
+            if (i > 0) {
+                params.setMarginStart(dp(8));
+            }
+            quick.addView(button, params);
         }
-        menu("按月导出账单与发票", labels, handlers, -1);
+
+        String[] labels = new String[months.size()];
+        for (int i = 0; i < labels.length; i++) {
+            MonthlyReport report = new MonthlyReport(ledger, rates, months.get(i));
+            labels[i] = report.label() + " · " + report.records() + " 笔 · " + report.invoices() + " 个发票";
+        }
+        fromField.setContentDescription("开始月份");
+        toField.setContentDescription("结束月份");
+        for (int end = 0; end < 2; end++) {
+            int index = end;
+            (end == 0 ? fromField : toField).setOnClickListener(view -> {
+                Runnable[] handlers = new Runnable[months.size()];
+                for (int i = 0; i < handlers.length; i++) {
+                    YearMonth picked = months.get(i);
+                    handlers[i] = () -> {
+                        range[index] = picked;
+                        // Keep the range in order: moving one end past the other moves both.
+                        if (range[0].isAfter(range[1])) {
+                            range[1 - index] = picked;
+                        }
+                        render[0].run();
+                    };
+                }
+                menu(index == 0 ? "从哪个月" : "到哪个月", labels, handlers, -1);
+            });
+        }
+
+        sheet.trailing("导出", () -> {
+            MonthlyReport report = new MonthlyReport(ledger, rates, range[0], range[1], chosen::contains);
+            if (report.records() == 0) {
+                toast("请至少勾选一笔记录");
+                return false;
+            }
+            if (preselected == null) {
+                rememberExportChoice(shown[0], chosen);
+            }
+            pendingExport = report.from + "/" + report.to;
+            pendingExportIds = recordIds(report);
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                    .putExtra(Intent.EXTRA_TITLE, report.zipName()), EXPORT_MONTH);
+            return true;
+        });
+        render[0].run();
+        sheet.show();
     }
 
-    /** Asks where to save the month's statement ZIP; see {@link MonthlyReport}. */
-    void exportMonth(java.time.YearMonth month) {
-        pendingExport = month.toString();
-        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
-                .putExtra(Intent.EXTRA_TITLE, "账单-" + month + ".zip"), EXPORT_MONTH);
+    private static ArrayList<String> recordIds(MonthlyReport report) {
+        ArrayList<String> ids = new ArrayList<>();
+        for (Payment payment : report.payments) {
+            ids.add(payment.id);
+        }
+        for (TopUp topUp : report.topUps) {
+            ids.add(topUp.id);
+        }
+        return ids;
+    }
+
+    /** Subscription and wallet ids that had nothing ticked in the last unfiltered export. */
+    private Set<String> exportSkipped() {
+        return new HashSet<>(getSharedPreferences(EXPORT_PREFS, MODE_PRIVATE)
+                .getStringSet(EXPORT_SKIPPED, java.util.Collections.emptySet()));
+    }
+
+    /** Remembers which subscriptions and wallets were left out entirely, as next time's default. */
+    private void rememberExportChoice(MonthlyReport all, Set<String> chosen) {
+        Map<String, Boolean> any = new HashMap<>();
+        for (Payment payment : all.payments) {
+            any.merge(payment.subscriptionId, chosen.contains(payment.id), Boolean::logicalOr);
+        }
+        for (TopUp topUp : all.topUps) {
+            any.merge(topUp.walletId, chosen.contains(topUp.id), Boolean::logicalOr);
+        }
+        Set<String> skipped = exportSkipped();
+        for (Map.Entry<String, Boolean> owner : any.entrySet()) {
+            if (owner.getValue()) {
+                skipped.remove(owner.getKey());
+            } else {
+                skipped.add(owner.getKey());
+            }
+        }
+        getSharedPreferences(EXPORT_PREFS, MODE_PRIVATE).edit().putStringSet(EXPORT_SKIPPED, skipped).apply();
+    }
+
+    /** One record in the export checklist; tapping the row ticks or unticks it. */
+    private View exportRow(View icon, String title, String detail, String value, boolean on,
+                           java.util.function.Consumer<Boolean> changed) {
+        LinearLayout line = row();
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setMinimumHeight(dp(60));
+        line.setPadding(dp(14), dp(10), dp(16), dp(10));
+        line.setBackground(ripple(Color.TRANSPARENT, 0));
+        line.setFocusable(true);
+        ImageView mark = new ImageView(this);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams markParams = new LinearLayout.LayoutParams(dp(24), dp(24));
+        markParams.setMarginEnd(dp(12));
+        line.addView(mark, markParams);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(34), dp(34));
+        iconParams.setMarginEnd(dp(12));
+        line.addView(icon, iconParams);
+        LinearLayout text = column();
+        TextView name = label(title, 15, colors.ink, true);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        text.addView(name);
+        text.addView(label(detail, 12, colors.muted, false));
+        line.addView(text, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView amount = amount(value, 15, colors.ink);
+        LinearLayout.LayoutParams amountParams = new LinearLayout.LayoutParams(-2, -2);
+        amountParams.setMarginStart(dp(10));
+        line.addView(amount, amountParams);
+        boolean[] state = {on};
+        mark.setImageDrawable(checkMark(on));
+        line.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setCheckable(true);
+                info.setChecked(state[0]);
+            }
+        });
+        line.setOnClickListener(view -> {
+            state[0] = !state[0];
+            mark.setImageDrawable(checkMark(state[0]));
+            changed.accept(state[0]);
+        });
+        return line;
+    }
+
+    /** A round tick: filled with the accent when on, an outline when off. */
+    private Drawable checkMark(boolean on) {
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setSize(dp(24), dp(24));
+        if (!on) {
+            dot.setColor(Color.TRANSPARENT);
+            dot.setStroke(dp(2), colors.muted);
+            return dot;
+        }
+        dot.setColor(colors.accent);
+        LayerDrawable layers = new LayerDrawable(new Drawable[]{dot, new Glyph(Glyph.CHECK, colors.card, dp(16))});
+        layers.setLayerGravity(1, Gravity.CENTER);
+        layers.setLayerSize(1, dp(16), dp(16));
+        return layers;
     }
 
     private void finishExport(Uri uri) {
-        java.time.YearMonth month = java.time.YearMonth.parse(pendingExport);
-        MonthlyReport report = new MonthlyReport(ledgerStore().load(), rateStore().load(), month);
+        String[] ends = pendingExport.split("/");
+        Set<String> ids = pendingExportIds == null ? null : new HashSet<>(pendingExportIds);
+        MonthlyReport report = new MonthlyReport(ledgerStore().load(), rateStore().load(),
+                YearMonth.parse(ends[0]), YearMonth.parse(ends[ends.length - 1]),
+                ids == null ? id -> true : ids::contains);
         java.io.File folder = AttachmentStore.folder(this);
         new Thread(() -> {
             try (java.io.OutputStream stream = getContentResolver().openOutputStream(uri, "wt")) {
@@ -577,15 +870,13 @@ abstract class LedgerActivity extends Activity {
                     throw new IOException("无法打开文件");
                 }
                 int files = report.write(stream, folder);
-                runOnUiThread(() -> toast("已导出 " + month.getYear() + " 年 " + month.getMonthValue() + " 月："
-                        + report.records() + " 笔记录、" + files + " 个附件"));
+                runOnUiThread(() -> toast("已导出" + report.label() + "：" + report.records() + " 笔记录、" + files + " 个发票"));
             } catch (IOException | RuntimeException ex) {
                 runOnUiThread(() -> toast("导出失败，请检查文件位置和可用空间"));
             }
         }, "month-export").start();
     }
 
-    /** Opens the system picker for images and PDFs to attach to {@code ownerId}. */
     /** Asks how to add files to {@code ownerId}: take a photo now, or pick images and PDFs. */
     void addAttachment(String ownerId, AttachmentStrip strip) {
         menu("添加票据", new String[]{"拍照", "从相册或文件选择"}, new Runnable[]{
@@ -626,6 +917,7 @@ abstract class LedgerActivity extends Activity {
         return resultCode == RESULT_OK && photo.isFile() && photo.length() > 0;
     }
 
+    /** Opens the system picker for images and PDFs to attach to {@code ownerId}. */
     void pickAttachments(String ownerId, AttachmentStrip strip) {
         pendingOwner = ownerId;
         pendingStrip = strip;
@@ -644,6 +936,7 @@ abstract class LedgerActivity extends Activity {
                 finishExport(data.getData());
             }
             pendingExport = null;
+            pendingExportIds = null;
             return;
         }
         if (requestCode == CAPTURE_ATTACHMENT) {
