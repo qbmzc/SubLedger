@@ -324,6 +324,52 @@ final class Subscription {
         return null;
     }
 
+    /**
+     * Scheduled billing dates on or before {@code today}, newest first, at most {@code count}: when
+     * the earlier periods were (or would have been) charged, also before the anchor, so periods from
+     * before the subscription was entered here can be backfilled. Manual and ended subscriptions
+     * start one cycle before the anchor (the anchor is their next date); trials have none.
+     */
+    List<LocalDate> pastDues(LocalDate today, int count) {
+        List<LocalDate> dates = new ArrayList<>();
+        if (trial) {
+            return dates;
+        }
+        long index = mode == Mode.AUTO ? indexOnOrAfter(today) : -1;
+        LocalDate first = occurrence(index);
+        if (first.isAfter(today)) {
+            // Jump back over a far-future anchor at once, then step to the last date on or before today.
+            index -= cycle.byDays()
+                    ? ChronoUnit.DAYS.between(today, first) / ((long) cycle.days() * every)
+                    : ChronoUnit.MONTHS.between(YearMonth.from(today), YearMonth.from(first)) / ((long) cycle.months() * every);
+            while (occurrence(index).isAfter(today)) {
+                index--;
+            }
+        }
+        for (; dates.size() < count; index--) {
+            LocalDate date = occurrence(index);
+            if (date.getYear() < 1900) {
+                break;
+            }
+            dates.add(date);
+        }
+        return dates;
+    }
+
+    /**
+     * The bill in force on {@code date}: the old price from {@link #prices} if it changed after that
+     * date, else the current one ({@code until} is null then).
+     */
+    PricePoint priceOn(LocalDate date) {
+        PricePoint found = null;
+        for (PricePoint price : prices) {
+            if (date.isBefore(price.until) && (found == null || price.until.isBefore(found.until))) {
+                found = price;
+            }
+        }
+        return found != null ? found : new PricePoint(null, amount, currency);
+    }
+
     /** Monthly estimate of the bill, in {@link #currency}. */
     BigDecimal monthlyEstimate() {
         return perMonth(amount);

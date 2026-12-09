@@ -698,13 +698,103 @@ public final class MainActivity extends LedgerActivity {
             periods.addView(card);
             gap(periods, 10);
         }
+        if (history.isEmpty() && !missing) {
+            periods.addView(label("还没有扣款记录。续费后会出现在这里；以前几期的发票可以从下面补上。",
+                    13, colors.muted, false));
+            gap(periods, 10);
+        }
+        periods.addView(action("给以前的账期上传发票", colors.line, colors.accent,
+                () -> earlierPeriods(entry.id, periods)), new LinearLayout.LayoutParams(-1, dp(46)));
         if (history.size() > PERIODS_SHOWN) {
+            gap(periods, 8);
             periods.addView(action("查看全部 " + history.size() + " 期", colors.line, colors.accent,
                     () -> openHistory(entry)), new LinearLayout.LayoutParams(-1, dp(46)));
-        } else if (history.isEmpty() && !missing) {
-            periods.addView(label("还没有扣款记录。续费后会出现在这里，届时可上传那一期的发票。",
-                    13, colors.muted, false));
         }
+    }
+
+    private static final int EARLIER_SHOWN = 12;
+
+    /**
+     * Picks a past billing period to add invoices to: the scheduled dates (also from before the
+     * subscription was entered here), recorded or not, or any other date. An unrecorded period is
+     * backfilled first (never touching wallets); then the photo or file choice opens for it.
+     */
+    private void earlierPeriods(String subscriptionId, LinearLayout periods) {
+        Ledger current = ledgerStore().load();
+        Subscription entry = current.subscription(subscriptionId);
+        if (entry == null) {
+            return;
+        }
+        List<LocalDate> dues = entry.pastDues(LocalDate.now(), EARLIER_SHOWN);
+        List<Payment> history = current.paymentsOf(entry.id);
+        Map<String, Integer> counts = current.attachmentCounts();
+        List<String> labels = new ArrayList<>();
+        List<Runnable> handlers = new ArrayList<>();
+        for (int i = 0; i < dues.size(); i++) {
+            LocalDate due = dues.get(i);
+            // A period runs until the next scheduled date; the newest one is still open.
+            LocalDate end = i == 0 ? null : dues.get(i - 1);
+            Payment recorded = null;
+            for (Payment payment : history) {
+                if (!payment.date.isBefore(due) && (end == null || payment.date.isBefore(end))) {
+                    recorded = payment;
+                    break;
+                }
+            }
+            if (recorded != null) {
+                Payment payment = recorded;
+                Integer files = counts.get(payment.id);
+                labels.add(payment.date + " · " + money(payment.currency, payment.amount) + " · "
+                        + (files == null ? "已记录，还没有发票" : files + " 个发票"));
+                handlers.add(() -> addPeriodFiles(payment.id));
+            } else {
+                Subscription.PricePoint price = entry.priceOn(due);
+                labels.add(due + " · " + money(price.currency, price.amount) + " · 未记录，将先补记");
+                handlers.add(() -> backfillEarlier(subscriptionId, due, periods));
+            }
+        }
+        labels.add("其他日期或金额…");
+        handlers.add(() -> backfillSheet(java.util.Collections.singletonList(entry), 0, LocalDate.now(), null, null,
+                payment -> periodAdded(payment.id, periods, subscriptionId)));
+        menu("给哪一期上传发票", labels.toArray(new String[0]), handlers.toArray(new Runnable[0]), -1);
+    }
+
+    /** Records the scheduled charge of {@code due} at the price then, then asks for its invoices. */
+    private void backfillEarlier(String subscriptionId, LocalDate due, LinearLayout periods) {
+        String id = Payment.idFor(subscriptionId, due);
+        if (commit(() -> {
+            Ledger current = ledgerStore().load();
+            Subscription entry = current.subscription(subscriptionId);
+            if (entry == null) {
+                throw new IllegalStateException("订阅已删除");
+            }
+            Subscription.PricePoint price = entry.priceOn(due);
+            Subscription.Builder priced = entry.toBuilder();
+            priced.amount = price.amount;
+            priced.currency = price.currency;
+            Ledger.Money cost = current.costForManualPayment(priced.build(), rateStore().load());
+            return current.addPayment(new Payment(id, entry.id, entry.title, due, price.amount, price.currency,
+                    cost.amount, cost.currency, entry.splitWays, null, false));
+        })) {
+            toast("已补记 " + due + " 这一期");
+            periodAdded(id, periods, subscriptionId);
+        }
+    }
+
+    /** After a period was backfilled: shows it, then opens the photo or file choice for its invoices. */
+    private void periodAdded(String paymentId, LinearLayout periods, String subscriptionId) {
+        renderPeriods(periods, subscriptionId);
+        render();
+        addPeriodFiles(paymentId);
+    }
+
+    private void addPeriodFiles(String paymentId) {
+        Integer files = ledgerStore().load().attachmentCounts().get(paymentId);
+        if (files != null && files >= Ledger.MAX_ATTACHMENTS_PER_OWNER) {
+            toast("这一期已有 " + files + " 个附件，最多 " + Ledger.MAX_ATTACHMENTS_PER_OWNER + " 个");
+            return;
+        }
+        addAttachment(paymentId, stripOf(paymentId));
     }
 
     private void backfillPeriod(String subscriptionId, LocalDate due, LinearLayout periods) {

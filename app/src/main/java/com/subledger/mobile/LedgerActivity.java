@@ -282,6 +282,16 @@ abstract class LedgerActivity extends Activity {
     }
 
     /** Rebuilds every attachment strip still on screen, e.g. after a file moved between records. */
+    /** The visible strip of {@code ownerId}'s attachments, or null. */
+    AttachmentStrip stripOf(String ownerId) {
+        for (AttachmentStrip strip : strips) {
+            if (strip.ownerId.equals(ownerId) && strip.isAttachedToWindow()) {
+                return strip;
+            }
+        }
+        return null;
+    }
+
     void refreshStrips() {
         strips.removeIf(strip -> !strip.isAttachedToWindow());
         for (AttachmentStrip strip : new ArrayList<>(strips)) {
@@ -1003,6 +1013,8 @@ abstract class LedgerActivity extends Activity {
         toast("已添加 " + added.size() + " 个附件" + (failed > 0 ? "，" + failed + " 个无法读取" : ""));
         if (strip != null && strip.isAttachedToWindow()) {
             strip.rebuild();
+        } else {
+            refreshStrips();
         }
         if (!isFinishing() && !isDestroyed()) {
             onLedgerChanged();
