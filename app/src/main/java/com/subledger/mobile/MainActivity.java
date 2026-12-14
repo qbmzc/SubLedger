@@ -356,9 +356,9 @@ public final class MainActivity extends LedgerActivity {
     /** The overview pane's links on expanded windows, so the settings menu is not the only way in. */
     private View shortcuts() {
         LinearLayout group = group();
-        String[] names = {"余额账户", "扣款记录", "支出统计与汇率", "导出账单与发票"};
+        String[] names = {"余额账户", "扣款记录", "支出统计与汇率", "导出账单与发票", "导入支付宝 / 微信账单"};
         Runnable[] actions = {() -> open(WalletsActivity.class), () -> open(HistoryActivity.class),
-                () -> open(StatsActivity.class), this::chooseMonthToExport};
+                () -> open(StatsActivity.class), this::chooseMonthToExport, () -> open(ImportActivity.class)};
         for (int i = 0; i < names.length; i++) {
             Runnable action = actions[i];
             LinearLayout line = row();
@@ -445,6 +445,9 @@ public final class MainActivity extends LedgerActivity {
                 empty.addView(action("从常见服务添加", colors.tint, colors.accent,
                         () -> pickService(service -> editor(null, service))),
                         new LinearLayout.LayoutParams(-1, dp(48)));
+                gap(empty, 8);
+                empty.addView(action("从支付宝 / 微信账单导入", colors.line, colors.accent,
+                        () -> open(ImportActivity.class)), new LinearLayout.LayoutParams(-1, dp(48)));
             } else {
                 String message = !needle.isEmpty() ? "没有匹配的订阅"
                         : filter == 1 ? "近 30 天没有待续费订阅" : "这个分类暂时没有订阅";

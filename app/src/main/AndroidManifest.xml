@@ -29,6 +29,9 @@
         <activity android:name=".AttachmentActivity" android:exported="false" />
         <activity android:name=".SettingsActivity" android:exported="false"
             android:parentActivityName=".MainActivity" />
+        <activity android:name=".ImportActivity" android:exported="false"
+            android:parentActivityName=".MainActivity"
+            android:windowSoftInputMode="adjustResize|stateAlwaysHidden" />
         <receiver android:name=".LedgerWidget" android:exported="false"
             android:label="@string/widget_label">
             <intent-filter>

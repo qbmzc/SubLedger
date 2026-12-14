@@ -55,6 +55,7 @@ public final class SettingsActivity extends LedgerActivity {
         addRow(ledgerGroup, link("扣款记录", null, () -> open(HistoryActivity.class)));
         addRow(ledgerGroup, link("支出统计与汇率", null, () -> open(StatsActivity.class)));
         addRow(ledgerGroup, link("导出账单与发票", "按月挑选", this::chooseMonthToExport));
+        addRow(ledgerGroup, link("导入支付宝 / 微信账单", "找出订阅", () -> open(ImportActivity.class)));
         root.addView(ledgerGroup);
 
         renderBackup(root);

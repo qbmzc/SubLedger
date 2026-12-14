@@ -851,7 +851,7 @@ abstract class LedgerActivity extends Activity {
     }
 
     /** A round tick: filled with the accent when on, an outline when off. */
-    private Drawable checkMark(boolean on) {
+    Drawable checkMark(boolean on) {
         GradientDrawable dot = new GradientDrawable();
         dot.setShape(GradientDrawable.OVAL);
         dot.setSize(dp(24), dp(24));
