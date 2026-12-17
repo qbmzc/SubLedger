@@ -337,8 +337,11 @@ public final class ImportActivity extends LedgerActivity {
             status = "新订阅，下次续费 " + candidate.next + " · 补记 " + candidate.charges.size() + " 笔扣款";
         }
         text.addView(label(status, 13, color, true));
-        if (candidate.guessed && !done) {
-            text.addView(label("周期是按描述推测的，导入后可以在编辑里修改。", 12, colors.muted, false));
+        if (candidate.utility && existing == null) {
+            text.addView(label("像是水电燃气、话费、物业这类生活缴费，不是订阅的话不用勾。", 12, colors.muted, false));
+        } else if (candidate.guessed && !done) {
+            text.addView(label((!candidate.likely && candidate.charges.size() == 1 ? "只出现 1 次，不一定是订阅；" : "")
+                    + "周期是推测的，导入后可以在编辑里修改。", 12, colors.muted, false));
         } else if (!candidate.likely && !candidate.stopped && existing == null) {
             text.addView(label("只重复了 " + candidate.charges.size() + " 次，可能不是订阅。", 12, colors.muted, false));
         }

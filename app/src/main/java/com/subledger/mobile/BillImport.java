@@ -139,12 +139,14 @@ final class BillImport {
         final String matchId;
         /** Charges not recorded yet (for a match: none of its payments within a few days). */
         final List<Charge> unrecorded;
+        /** Looks like a household bill (水电燃气, 话费, 宽带, 物业, 房租) rather than a subscription. */
+        final boolean utility;
         /** Worth ticking by default: clearly recurring, still running and with something to add. */
         final boolean likely;
 
         Candidate(String counterparty, String item, String source, String method, String title, String category,
                   BigDecimal amount, Subscription.Cycle cycle, List<Charge> charges, boolean guessed, boolean stopped,
-                  LocalDate next, String matchId, List<Charge> unrecorded, boolean likely) {
+                  LocalDate next, String matchId, List<Charge> unrecorded, boolean utility, boolean likely) {
             this.counterparty = counterparty;
             this.item = item;
             this.source = source;
@@ -159,6 +161,7 @@ final class BillImport {
             this.next = next;
             this.matchId = matchId;
             this.unrecorded = unrecorded;
+            this.utility = utility;
             this.likely = likely;
         }
 
@@ -781,6 +784,14 @@ final class BillImport {
     private static final Pattern YEAR_WORDS = Pattern.compile("包年|年卡|年费|年度|12个月|一年|年会员|会员年");
     private static final Pattern QUARTER_WORDS = Pattern.compile("包季|季卡|季度|3个月|三个月");
     private static final Pattern MONTH_WORDS = Pattern.compile("包月|月卡|月度|1个月|一个月|月会员|会员月");
+    /** Membership wording that lets a single charge from a known service count (but not a 芒果 from the fruit stall). */
+    private static final Pattern MEMBER_WORDS = Pattern.compile("会员|vip|premium|plus|pass|online|订阅|subscription|membership");
+    /**
+     * Household bills: regular, but not subscriptions, so never ticked by default. (Not 支付宝's 充值缴费
+     * category, which also files memberships.)
+     */
+    private static final Pattern UTILITY_WORDS = Pattern.compile(
+            "电费|水费|燃气|天然气|煤气|暖气|供暖|采暖|电网|自来水|水务|物业|话费|手机充值|宽带|房租|租金|生活缴费");
     private static final Subscription.Cycle[] FITS = {Subscription.Cycle.WEEKLY, Subscription.Cycle.MONTHLY,
             Subscription.Cycle.QUARTERLY, Subscription.Cycle.HALF_YEARLY, Subscription.Cycle.YEARLY};
 
@@ -881,7 +892,7 @@ final class BillImport {
             // One merchant with several subscriptions (different prices) charges more than once a
             // day or out of step; a single price change keeps one schedule.
             if (merged != null && fit(dates(merged)) != null) {
-                addCandidate(found, bucket, merged, bill, ledger, today);
+                addCandidate(found, bucket, merged, false, bill, ledger, today);
                 continue;
             }
             Map<String, List<Txn>> byAmount = new LinkedHashMap<>();
@@ -889,7 +900,7 @@ final class BillImport {
                 byAmount.computeIfAbsent(txn.amount.stripTrailingZeros().toPlainString(), key -> new ArrayList<>()).add(txn);
             }
             for (List<Txn> group : byAmount.values()) {
-                addCandidate(found, group, charges(group), bill, ledger, today);
+                addCandidate(found, group, charges(group), bucket.size() == 1, bill, ledger, today);
             }
         }
         found.sort(Comparator.comparing((Candidate candidate) -> !candidate.likely)
@@ -922,8 +933,12 @@ final class BillImport {
         return dates;
     }
 
-    private static void addCandidate(List<Candidate> found, List<Txn> txns, List<Charge> charges, Bill bill,
-                                     Ledger ledger, LocalDate today) {
+    /**
+     * Adds {@code charges} as a candidate when they look like a subscription. {@code alone}: the only
+     * charge with this merchant and description in the whole bill.
+     */
+    private static void addCandidate(List<Candidate> found, List<Txn> txns, List<Charge> charges, boolean alone,
+                                     Bill bill, Ledger ledger, LocalDate today) {
         if (charges == null || charges.isEmpty()) {
             return;
         }
@@ -931,10 +946,12 @@ final class BillImport {
         String counterparty = latest.counterparty, item = latest.item;
         String lowered = item.toLowerCase(Locale.ROOT);
         boolean worded = SUBSCRIPTION_WORDS.matcher(lowered).find();
+        boolean utility = UTILITY_WORDS.matcher(latest.kind + " " + counterparty + " " + item).find();
         Services.Service service = service(item);
         if (service == null) {
             service = service(counterparty);
         }
+        LocalDate last = charges.get(charges.size() - 1).date;
         Subscription.Cycle cycle = fit(dates(charges));
         boolean guessed = false;
         boolean likely;
@@ -945,10 +962,19 @@ final class BillImport {
             cycle = named != null ? named : service != null ? service.cycle : Subscription.Cycle.MONTHLY;
             guessed = true;
             likely = named != null && charges.size() == 1;
+        } else if (alone && service != null && (norm(counterparty + item).contains(norm(service.title))
+                || MEMBER_WORDS.matcher((counterparty + " " + item).toLowerCase(Locale.ROOT)).find())) {
+            // One plain charge from a known service: a yearly plan, or a one-off purchase. When the bill
+            // goes on past the service's usual next charge without one, the plan was longer: say a year.
+            cycle = service.cycle;
+            if (step(last, cycle, 1).plusDays(tolerance(cycle)).isBefore(bill.to)) {
+                cycle = Subscription.Cycle.YEARLY;
+            }
+            guessed = true;
+            likely = false;
         } else {
             return;
         }
-        LocalDate last = charges.get(charges.size() - 1).date;
         LocalDate expected = step(last, cycle, 1);
         boolean stopped = expected.plusDays(tolerance(cycle)).isBefore(bill.to);
         LocalDate next = expected;
@@ -966,12 +992,13 @@ final class BillImport {
         if (match != null) {
             likely &= !unrecorded.isEmpty();
         } else {
-            likely &= !stopped;
+            // A household bill already tracked as a subscription stays ticked; a new one never is.
+            likely &= !stopped && !utility;
         }
         found.add(new Candidate(counterparty, item, bill.source, latest.method, title,
                 service != null ? service.category : "", charges.get(charges.size() - 1).amount, cycle,
                 Collections.unmodifiableList(charges), guessed, stopped, next,
-                match == null ? null : match.id, Collections.unmodifiableList(unrecorded), likely));
+                match == null ? null : match.id, Collections.unmodifiableList(unrecorded), utility, likely));
     }
 
     /** A catalogue service named in {@code text}; the broad 京东 and 淘宝 need their membership's name. */
