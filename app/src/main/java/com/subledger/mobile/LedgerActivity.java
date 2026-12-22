@@ -194,7 +194,7 @@ abstract class LedgerActivity extends Activity {
     static final int PICK_ATTACHMENTS = 40;
     static final int EXPORT_MONTH = 41;
     static final int CAPTURE_ATTACHMENT = 42;
-    /** Export waiting for the save dialog ("from/to" months, and the ticked record ids); survives recreation. */
+    /** Export waiting for the save dialog ("from/to/format" and the ticked record ids); survives recreation. */
     private String pendingExport;
     private ArrayList<String> pendingExportIds;
     /** Owner whose attachments are being picked; survives activity recreation. */
@@ -558,7 +558,9 @@ abstract class LedgerActivity extends Activity {
 
     // --- Export -----------------------------------------------------------------------------
 
-    private static final String EXPORT_PREFS = "export", EXPORT_SKIPPED = "skipped";
+    private static final String EXPORT_PREFS = "export", EXPORT_SKIPPED = "skipped", EXPORT_FORMAT = "format";
+    /** Export formats: one PDF with or without the table in front, or the ZIP with the original files. */
+    private static final String FORMAT_TABLE = "pdf-table", FORMAT_PDF = "pdf", FORMAT_ZIP = "zip";
 
     /** The export sheet from the menus, starting at the newest month with records. */
     void chooseMonthToExport() {
@@ -567,7 +569,7 @@ abstract class LedgerActivity extends Activity {
 
     /**
      * 导出账单与发票: a range of months, then a checklist of its payments and top-ups, so only the
-     * ones to hand in (e.g. to a reimbursement system) go into the ZIP; see {@link MonthlyReport}.
+     * ones to hand in (e.g. to a reimbursement system) go into the PDF or ZIP; see {@link MonthlyReport}.
      * {@code preselected} ticks only those record ids (a filtered history); null ticks everything
      * except the subscriptions and wallets that had nothing ticked in the last such export.
      */
@@ -601,6 +603,31 @@ abstract class LedgerActivity extends Activity {
         rangeRow.addView(until);
         rangeRow.addView(toField, new LinearLayout.LayoutParams(0, -2, 1f));
         addField(body, "月份", rangeRow);
+        String[] format = {getSharedPreferences(EXPORT_PREFS, MODE_PRIVATE).getString(EXPORT_FORMAT, FORMAT_TABLE)};
+        CompoundButton table = check("首页放明细表", !FORMAT_PDF.equals(format[0]));
+        TextView about = label("", 12, colors.muted, false);
+        about.setPadding(dp(4), dp(6), dp(4), 0);
+        Runnable[] summarizeAgain = new Runnable[1];
+        Runnable formatChanged = () -> {
+            boolean zip = FORMAT_ZIP.equals(format[0]);
+            table.setVisibility(zip ? View.GONE : View.VISIBLE);
+            about.setText(zip ? "明细表（CSV，可用 Excel 打开）和按「日期 名称 币种 金额」改好名的发票原文件。"
+                    : "发票依次排进一个 PDF，可直接提交或打印。合并后发票自带的电子签名会失效，需要验签时请用压缩包。");
+            if (summarizeAgain[0] != null) {
+                summarizeAgain[0].run();
+            }
+        };
+        addField(body, "格式", segmented(new String[]{"一个 PDF", "压缩包"}, FORMAT_ZIP.equals(format[0]) ? 1 : 0, which -> {
+            format[0] = which == 1 ? FORMAT_ZIP : table.isChecked() ? FORMAT_TABLE : FORMAT_PDF;
+            formatChanged.run();
+        }));
+        body.addView(table, new LinearLayout.LayoutParams(-1, -2));
+        table.setOnCheckedChangeListener((button, on) -> {
+            format[0] = on ? FORMAT_TABLE : FORMAT_PDF;
+            formatChanged.run();
+        });
+        body.addView(about);
+        formatChanged.run();
         gap(body, 16);
         TextView summary = label("", 15, colors.ink, true);
         summary.setPadding(dp(4), 0, dp(4), 0);
@@ -613,8 +640,9 @@ abstract class LedgerActivity extends Activity {
         body.addView(quick);
         LinearLayout list = column();
         body.addView(list);
-        hint(body, "导出为一个压缩包：明细表（CSV，可用 Excel 打开）和按「日期 名称 币种 金额」改好名的发票文件。"
-                + (preselected == null ? "这次一笔都没勾选的订阅和账户，下次导出时默认也不勾选。" : ""));
+        if (preselected == null) {
+            hint(body, "这次一笔都没勾选的订阅和账户，下次导出时默认也不勾选。");
+        }
 
         Runnable summarize = () -> {
             MonthlyReport report = new MonthlyReport(ledger, rates, range[0], range[1], chosen::contains);
@@ -628,10 +656,17 @@ abstract class LedgerActivity extends Activity {
                 text = (report.payments.isEmpty() ? "已选 " : text + "、") + report.topUps.size() + " 笔充值";
             }
             summary.setText(text + " · " + report.invoices() + " 个发票");
-            total.setText(report.payments.isEmpty() ? "充值不计入合计"
+            String sum = report.payments.isEmpty() ? "充值不计入合计"
                     : "我承担合计 " + money(rates.base, report.total)
-                    + (report.unconverted > 0 ? "（" + report.unconverted + " 笔缺少汇率未计入）" : ""));
+                    + (report.unconverted > 0 ? "（" + report.unconverted + " 笔缺少汇率未计入）" : "");
+            int bare = 0;
+            for (String id : recordIds(report)) {
+                bare += counts.containsKey(id) ? 0 : 1;
+            }
+            total.setText(FORMAT_PDF.equals(format[0]) && bare > 0
+                    ? sum + "\n" + bare + " 笔没有发票，不会出现在 PDF 里" : sum);
         };
+        summarizeAgain[0] = summarize;
         Runnable[] render = new Runnable[1];
         render[0] = () -> {
             fromField.setText(MonthlyReport.label(range[0], range[0]));
@@ -752,14 +787,21 @@ abstract class LedgerActivity extends Activity {
                 toast("请至少勾选一笔记录");
                 return false;
             }
+            if (FORMAT_PDF.equals(format[0]) && report.invoices() == 0) {
+                toast("勾选的记录都没有发票，可以打开「首页放明细表」");
+                return false;
+            }
             if (preselected == null) {
                 rememberExportChoice(shown[0], chosen);
             }
-            pendingExport = report.from + "/" + report.to;
+            getSharedPreferences(EXPORT_PREFS, MODE_PRIVATE).edit().putString(EXPORT_FORMAT, format[0]).apply();
+            boolean zip = FORMAT_ZIP.equals(format[0]);
+            pendingExport = report.from + "/" + report.to + "/" + format[0];
             pendingExportIds = recordIds(report);
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
-                    .putExtra(Intent.EXTRA_TITLE, report.zipName()), EXPORT_MONTH);
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType(zip ? "application/zip" : Attachment.PDF)
+                    .putExtra(Intent.EXTRA_TITLE, zip ? report.zipName()
+                            : report.pdfName(FORMAT_TABLE.equals(format[0]))), EXPORT_MONTH);
             return true;
         });
         render[0].run();
@@ -868,10 +910,11 @@ abstract class LedgerActivity extends Activity {
     }
 
     private void finishExport(Uri uri) {
-        String[] ends = pendingExport.split("/");
+        String[] export = pendingExport.split("/");
+        String format = export.length > 2 ? export[2] : FORMAT_ZIP;
         Set<String> ids = pendingExportIds == null ? null : new HashSet<>(pendingExportIds);
         MonthlyReport report = new MonthlyReport(ledgerStore().load(), rateStore().load(),
-                YearMonth.parse(ends[0]), YearMonth.parse(ends[ends.length - 1]),
+                YearMonth.parse(export[0]), YearMonth.parse(export[1]),
                 ids == null ? id -> true : ids::contains);
         java.io.File folder = AttachmentStore.folder(this);
         new Thread(() -> {
@@ -879,8 +922,23 @@ abstract class LedgerActivity extends Activity {
                 if (stream == null) {
                     throw new IOException("无法打开文件");
                 }
-                int files = report.write(stream, folder);
-                runOnUiThread(() -> toast("已导出" + report.label() + "：" + report.records() + " 笔记录、" + files + " 个发票"));
+                if (FORMAT_ZIP.equals(format)) {
+                    int files = report.write(stream, folder);
+                    runOnUiThread(() -> toast("已导出" + report.label() + "：" + report.records() + " 笔记录、" + files + " 个发票"));
+                    return;
+                }
+                PdfReport result = PdfReport.write(report, FORMAT_TABLE.equals(format), folder, stream);
+                runOnUiThread(() -> {
+                    if (result.skipped > 0 && !isFinishing() && !isDestroyed()) {
+                        alert().setTitle("有 " + result.skipped + " 个发票没能放进 PDF")
+                                .setMessage("文件缺失、损坏或需要密码。其余内容已导出；要提交这几张发票，请改用压缩包或单独提交。")
+                                .setPositiveButton("知道了", null).show();
+                    } else {
+                        toast("已导出" + report.label() + (result.pages > 0 ? "，共 " + result.pages + " 页" : "的发票"));
+                    }
+                });
+            } catch (PdfBook.Unreadable ex) {
+                runOnUiThread(() -> toast(ex.getMessage()));
             } catch (IOException | RuntimeException ex) {
                 runOnUiThread(() -> toast("导出失败，请检查文件位置和可用空间"));
             }

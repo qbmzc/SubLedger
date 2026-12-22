@@ -26,7 +26,8 @@ import java.util.zip.ZipOutputStream;
 /**
  * A statement for reimbursement or bookkeeping: a ZIP with a CSV of the chosen payments and
  * top-ups in a range of months, plus their invoices under readable names such as
- * {@code 发票/2026-11-12 Claude Pro USD 20.pdf}. Not a backup; it cannot be imported.
+ * {@code 发票/2026-11-12 Claude Pro USD 20.pdf}. {@link PdfReport} writes the same records as one
+ * PDF. Not a backup; it cannot be imported.
  */
 final class MonthlyReport {
     static final String INVOICES = "发票/";
@@ -139,6 +140,25 @@ final class MonthlyReport {
         return "账单-" + period() + ".zip";
     }
 
+    /** Name of the single PDF: the record's own when it is just one invoice, else the range. */
+    String pdfName(boolean table) {
+        String name = !table && files.size() == 1 ? files.values().iterator().next() : zipName();
+        return name.substring(0, name.lastIndexOf('.')) + ".pdf";
+    }
+
+    /** The user's share of a payment in the base currency, or null without a rate. */
+    BigDecimal mine(Payment payment) {
+        return payment.mine(rates);
+    }
+
+    String base() {
+        return rates.base;
+    }
+
+    String walletName(TopUp topUp) {
+        Wallet wallet = ledger.wallet(topUp.walletId);
+        return wallet == null ? "余额账户" : wallet.name;
+    }
 
     private void name(String ownerId, String base, Set<String> used) {
         String stem = safe(base);
