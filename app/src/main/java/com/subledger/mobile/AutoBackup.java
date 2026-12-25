@@ -157,7 +157,8 @@ final class AutoBackup {
 
     /**
      * What the home screen should say about backups, or null when all is well: the automatic
-     * backup is failing, or there is none and nothing was exported for {@link #NUDGE_DAYS} days.
+     * backup is failing, or there is none, nothing was exported for {@link #NUDGE_DAYS} days and
+     * {@link CloudSync} does not keep a copy either.
      */
     static String nudge(Context context, Ledger ledger) {
         if (ledger.subscriptions.isEmpty() && ledger.wallets.isEmpty()) {
@@ -168,7 +169,7 @@ final class AutoBackup {
             return folder(context) == null ? "自动备份已失效：无法访问备份文件夹，请重新选择"
                     : error(context) == null ? null : "自动备份失败：" + error(context);
         }
-        if (now < prefs(context).getLong(SNOOZE, 0)) {
+        if (now < prefs(context).getLong(SNOOZE, 0) || CloudSync.healthy(context)) {
             return null;
         }
         long last = lastAt(context);

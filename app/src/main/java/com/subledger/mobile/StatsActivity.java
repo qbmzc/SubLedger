@@ -57,6 +57,11 @@ public final class StatsActivity extends LedgerActivity {
     }
 
     @Override
+    void onLedgerChanged() {
+        render();
+    }
+
+    @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean("allItems", allItems);

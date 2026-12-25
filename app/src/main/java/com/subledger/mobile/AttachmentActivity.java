@@ -22,6 +22,11 @@ public final class AttachmentActivity extends LedgerActivity {
         render();
     }
 
+    @Override
+    void onLedgerChanged() {
+        render();
+    }
+
     private void render() {
         Ledger ledger = ledgerStore().load();
         Attachment attachment = ledger.attachment(getIntent().getStringExtra(ID));

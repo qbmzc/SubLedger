@@ -94,6 +94,7 @@ public final class MainActivity extends LedgerActivity {
         }
         refreshRatesIfStale(ledger, this::renderSummary);
         RenewalReminder.refresh(this);
+        CloudSync.runIfDue(this, true);
         checkForUpdate(false);
     }
 
@@ -285,9 +286,10 @@ public final class MainActivity extends LedgerActivity {
         backupNudge();
     }
 
-    /** Asks for a backup while there is none (or the automatic one is failing). */
+    /** Reports a failing sync, or asks for a backup while there is none (or the automatic one is failing). */
     private void backupNudge() {
-        String message = AutoBackup.nudge(this, ledger);
+        String failing = CloudSync.nudge(this);
+        String message = failing != null ? failing : AutoBackup.nudge(this, ledger);
         if (message == null) {
             return;
         }
@@ -296,7 +298,7 @@ public final class MainActivity extends LedgerActivity {
         card.addView(label(message, 14, colors.ink, false));
         gap(card, 10);
         LinearLayout buttons = row();
-        boolean configured = AutoBackup.configured(this);
+        boolean configured = failing != null || AutoBackup.configured(this);
         buttons.addView(action(configured ? "去设置" : "开启自动备份", colors.hero, colors.onHero,
                 () -> open(SettingsActivity.class)), new LinearLayout.LayoutParams(0, dp(42), 1f));
         if (!configured) {

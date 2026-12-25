@@ -265,6 +265,8 @@ abstract class LedgerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        CloudSync.attach(this);
+        shownRevision = ledgerStore().revision();
         if (Palette.dynamicAvailable() && colors.dynamic != Palette.dynamicEnabled(this)) {
             // Wallpaper colours were switched on the settings screen.
             recreate();
@@ -279,6 +281,25 @@ abstract class LedgerActivity extends Activity {
         super.onStop();
         // Leaving a screen (or the app) is when edits are done; back up if anything changed.
         AutoBackup.runIfChanged(this);
+        CloudSync.runIfDue(this, false);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        CloudSync.detach(this);
+    }
+
+    /** The ledger revision this screen was last known to show; see {@link #onSynced}. */
+    private long shownRevision;
+
+    /** Called on the UI thread when a sync ended, whether or not it brought changes. */
+    void onSynced() {
+        if (ledgerStore().revision() != shownRevision) {
+            shownRevision = ledgerStore().revision();
+            refreshStrips();
+            onLedgerChanged();
+        }
     }
 
     /** Rebuilds every attachment strip still on screen, e.g. after a file moved between records. */
@@ -303,7 +324,7 @@ abstract class LedgerActivity extends Activity {
         startActivity(new Intent(this, screen));
     }
 
-    /** Called on the UI thread after a change saved in the background, e.g. added attachments. */
+    /** Called on the UI thread after a change saved in the background, e.g. added attachments or a sync. */
     void onLedgerChanged() {
     }
 
@@ -392,6 +413,7 @@ abstract class LedgerActivity extends Activity {
         try {
             next = change.get();
             ledgerStore().save(next);
+            shownRevision = ledgerStore().revision();
         } catch (IllegalArgumentException | IllegalStateException ex) {
             toast(ex.getMessage());
             return false;

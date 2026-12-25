@@ -29,6 +29,9 @@ final class LedgerStore {
     private static final String PREFS = "ledger";
     private static final String KEY = "subscriptions";
     private static final String REVISION = "revision";
+    /** Bookkeeping of {@link CloudSync}, in the same file so it is saved together with the ledger. */
+    private static final String SYNC_BASE = "syncBase";
+    private static final String SYNC_PENDING = "syncPending";
     static final int VERSION = 8;
     private final SharedPreferences prefs;
 
@@ -49,14 +52,46 @@ final class LedgerStore {
     }
 
     void save(Ledger ledger) {
+        save(ledger, prefs.edit());
+    }
+
+    private void save(Ledger ledger, SharedPreferences.Editor changes) {
         try {
-            if (!prefs.edit().putString(KEY, encode(ledger))
-                    .putLong(REVISION, revision() + 1).commit()) {
-                throw new IllegalStateException("保存失败，请检查设备可用空间");
-            }
+            write(changes.putString(KEY, encode(ledger)).putLong(REVISION, revision() + 1));
         } catch (JSONException e) {
             throw new IllegalStateException("保存失败", e);
         }
+    }
+
+    private static void write(SharedPreferences.Editor changes) {
+        if (!changes.commit()) {
+            throw new IllegalStateException("保存失败，请检查设备可用空间");
+        }
+    }
+
+    // --- Sync bookkeeping (see SyncEngine) ------------------------------------------------------
+
+    /** The last ledger this device and the cloud agreed on, encoded, or null. */
+    String syncBase() {
+        return prefs.getString(SYNC_BASE, null);
+    }
+
+    /** A ledger whose upload was started but not confirmed, encoded, or null. */
+    String syncPending() {
+        return prefs.getString(SYNC_PENDING, null);
+    }
+
+    /** Saves a merged ledger together with the cloud version it includes; both or neither. */
+    void saveSynced(Ledger ledger, String base) {
+        save(ledger, prefs.edit().putString(SYNC_BASE, base).remove(SYNC_PENDING));
+    }
+
+    void markSync(String base, String pending) {
+        write(prefs.edit().putString(SYNC_BASE, base).putString(SYNC_PENDING, pending));
+    }
+
+    void forgetSync() {
+        write(prefs.edit().remove(SYNC_BASE).remove(SYNC_PENDING));
     }
 
     /** Changes on every save, so screens can tell whether to re-render. */

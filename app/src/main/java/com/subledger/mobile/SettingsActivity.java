@@ -59,6 +59,7 @@ public final class SettingsActivity extends LedgerActivity {
         root.addView(ledgerGroup);
 
         renderBackup(root);
+        renderSync(root);
         renderReminders(root);
         renderRecognition(root);
 
@@ -83,9 +84,11 @@ public final class SettingsActivity extends LedgerActivity {
         }));
         addRow(about, link("项目主页", "GitHub", () -> view(Uri.parse(HOME))));
         root.addView(about);
-        hint(root, Recognizer.load(this).enabled
-                ? "账本只保存在本机。应用联网只为获取汇率、检查更新，以及在你使用 AI 识别时把所选图片和订阅名称发给你设置的接口。"
-                : "账本只保存在本机。应用只在获取汇率和检查更新时联网，不上传任何订阅内容。");
+        CloudSync.Config sync = CloudSync.load(this);
+        hint(root, (sync.enabled ? "账本保存在本机，并同步到你自己的 WebDAV 服务器（" + sync.host() + "）。" : "账本只保存在本机。")
+                + "此外应用联网只为获取汇率、检查更新"
+                + (Recognizer.load(this).enabled ? "，以及在你使用 AI 识别时把所选图片和订阅名称发给你设置的接口。"
+                : "，不上传任何订阅内容。"));
         gap(root, 24);
     }
 
@@ -125,14 +128,18 @@ public final class SettingsActivity extends LedgerActivity {
         }
         hint(root, on
                 ? "账本有变化时自动保存一份完整备份（含附件），每天一个文件，保留最近 " + AutoBackup.KEEP + " 天。"
-                + "选网盘的同步文件夹（如坚果云、OneDrive），备份也会存到云端；应用本身不上传任何数据。"
+                + "选网盘的同步文件夹（如坚果云、OneDrive），备份也会存到云端；自动备份本身不上传数据。"
                 : "数据只存在本机，卸载应用或换手机会全部丢失。开启自动备份后，每天把完整备份（含附件）"
                 + "存到你选的文件夹，保留最近 " + AutoBackup.KEEP + " 天。备份内容是明文，请放在可信位置。");
     }
 
     private String lastBackup() {
         long at = AutoBackup.lastAt(this);
-        return at == 0 ? "还没有备份" : "上次 " + WHEN.format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()));
+        return at == 0 ? "还没有备份" : "上次 " + when(at);
+    }
+
+    private static String when(long at) {
+        return WHEN.format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()));
     }
 
     private void pickFolder() {
@@ -274,6 +281,156 @@ public final class SettingsActivity extends LedgerActivity {
                 })
                 .setOnDismissListener(dialog -> AttachmentStore.deleteTree(staging))
                 .show();
+    }
+
+    // --- WebDAV sync ----------------------------------------------------------------------------
+
+    @Override
+    void onSynced() {
+        super.onSynced();
+        render();
+    }
+
+    private void renderSync(LinearLayout root) {
+        section(root, "云同步（WebDAV）");
+        CloudSync.Config config = CloudSync.load(this);
+        LinearLayout group = group();
+        addRow(group, toggle("在多台设备间同步", config.enabled, on -> {
+            if (on && !config.complete()) {
+                // Turned on once the server is saved; closing the sheet turns the switch back.
+                syncSheet(true);
+                return;
+            }
+            CloudSync.save(this, new CloudSync.Config(on, config.address, config.folder, config.user, config.password));
+            if (on) {
+                syncNow();
+            } else {
+                toast("已关闭同步，本机和云端的账本都保留");
+            }
+            render();
+        }));
+        addRow(group, link("服务器设置", config.complete() ? config.host() : "未设置", () -> syncSheet(false)));
+        String error = CloudSync.error(this);
+        if (config.enabled) {
+            long at = CloudSync.lastAt(this);
+            addRow(group, link("立即同步", at == 0 ? "还没有同步" : "上次 " + when(at), this::syncNow));
+        }
+        root.addView(group);
+        if (config.enabled && error != null) {
+            gap(root, 6);
+            TextView problem = label("同步失败：" + error, 13, colors.amber, true);
+            problem.setPadding(dp(4), 0, dp(4), 0);
+            root.addView(problem);
+        }
+        hint(root, config.enabled
+                ? "打开应用和修改账本后自动同步订阅、余额、扣款记录和附件，删除也会同步。两台设备改了同一项的同一处时，"
+                + "以后同步的为准。同步不能代替备份，建议同时开启自动备份。"
+                : "把账本同步到你自己的 WebDAV 网盘（坚果云、Nextcloud、群晖等），在多台设备上使用同一个账本。"
+                + "默认关闭，关闭时不会上传任何内容。");
+    }
+
+    private void syncNow() {
+        toast("正在同步…");
+        CloudSync.runNow(this, error -> toast(error == null ? "同步完成" : "同步失败：" + error));
+    }
+
+    /** Server, account and folder; {@code enabling} turns sync on when saved. */
+    private void syncSheet(boolean enabling) {
+        CloudSync.Config saved = CloudSync.load(this);
+        Sheet sheet = sheet("WebDAV 服务器").detents(1f);
+        LinearLayout body = sheet.body;
+        EditText address = input("https://dav.jianguoyun.com/dav/", saved.address,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 300);
+        EditText user = input("", saved.user,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, 200);
+        EditText password = input("", saved.password,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 400);
+        EditText folder = input(CloudSync.DEFAULT_FOLDER, saved.folder, InputType.TYPE_CLASS_TEXT, 100);
+        addField(body, "服务器地址", address);
+        addField(body, "账号", user);
+        addField(body, "密码", password);
+        hint(body, "坚果云请在网页版「账户信息 → 安全选项 → 第三方应用管理」生成应用密码填在这里，不要用登录密码。");
+        addField(body, "文件夹", folder);
+        hint(body, "所有设备填同样的地址、账号和文件夹。首次同步会合并两边的账本，不会删除任何记录；"
+                + "两边都有的同一条记录以云端为准。云端的账本和附件是明文，请只用你信任的服务器。密码只保存在本机，不会进入备份。");
+
+        gap(body, 16);
+        TextView result = label("", 13, colors.muted, false);
+        result.setPadding(dp(4), 0, dp(4), 0);
+        Supplier<CloudSync.Config> current = () -> new CloudSync.Config(enabling || saved.enabled, fieldValue(address),
+                fieldValue(folder).isEmpty() ? CloudSync.DEFAULT_FOLDER : fieldValue(folder),
+                fieldValue(user), password.getText().toString());
+        int[] test = new int[1];
+        body.addView(action("测试连接", colors.card, colors.accent, () -> {
+            CloudSync.Config config = current.get();
+            WebDav dav;
+            try {
+                if (!config.complete()) {
+                    throw new IllegalArgumentException("请先填写地址、账号和密码");
+                }
+                dav = config.open();
+            } catch (IllegalArgumentException ex) {
+                result.setTextColor(colors.amber);
+                result.setText(ex.getMessage());
+                return;
+            }
+            int number = ++test[0];
+            result.setTextColor(colors.muted);
+            result.setText("正在连接 " + config.host() + "…");
+            new Thread(() -> {
+                String outcome;
+                boolean ok = true;
+                try {
+                    outcome = SyncEngine.check(dav) ? "连接成功，云端已有账本，首次同步会与本机合并。"
+                            : "连接成功，云端还没有账本，会上传本机的账本。";
+                } catch (IOException ex) {
+                    outcome = "连接失败：" + CloudSync.message(ex);
+                    ok = false;
+                }
+                String text = outcome;
+                boolean success = ok;
+                runOnUiThread(() -> {
+                    if (number == test[0]) {
+                        result.setTextColor(success ? colors.accent : colors.amber);
+                        result.setText(text);
+                    }
+                });
+            }, "webdav-test").start();
+        }), new LinearLayout.LayoutParams(-1, dp(48)));
+        gap(body, 8);
+        body.addView(result);
+
+        Supplier<String> state = () -> String.join("\u0001", fieldValue(address), fieldValue(folder),
+                fieldValue(user), password.getText().toString());
+        String initial = state.get();
+        sheet.unsaved(() -> !state.get().equals(initial));
+        sheet.leading("取消", sheet::cancel);
+        sheet.trailing("保存", () -> {
+            CloudSync.Config config = current.get();
+            if (config.user.isEmpty()) {
+                user.setError("请填写账号");
+                return false;
+            }
+            if (config.password.isEmpty()) {
+                password.setError("请填写密码");
+                return false;
+            }
+            try {
+                config.open();
+            } catch (IllegalArgumentException ex) {
+                address.setError(ex.getMessage());
+                return false;
+            }
+            CloudSync.save(this, config);
+            if (config.enabled) {
+                syncNow();
+            } else {
+                toast("已保存");
+            }
+            return true;
+        });
+        sheet.onDismiss(this::render);
+        sheet.show();
     }
 
     // --- Reminders ------------------------------------------------------------------------------
